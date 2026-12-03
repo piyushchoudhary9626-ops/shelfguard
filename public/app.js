@@ -242,15 +242,45 @@
     $('loginTypeShop').classList.toggle('active', loginType === 'shop');
   }
 
+  function showDeleteForgotMode(showForgot) {
+    $('deletePinGroup').classList.toggle('hidden', showForgot);
+    $('deletePinActions').classList.toggle('hidden', showForgot);
+    $('deleteForgotPanel').classList.toggle('hidden', !showForgot);
+    $('deleteAccountPin').required = !showForgot;
+    $('deleteAccountError').classList.add('hidden');
+    $('deleteRecoveryError').classList.add('hidden');
+  }
+
+  function executeDeleteAccount(target) {
+    store.users = store.users.filter((u) => u.id !== target.id);
+    if (store.activeUserId === target.id) {
+      store.activeUserId = null;
+    }
+    if (selectedLoginUserId === target.id) {
+      selectedLoginUserId = null;
+    }
+    pendingDeleteUserId = null;
+    saveStore();
+    closeModal('deleteAccountModal');
+    closeModal('settingsModal');
+    closeModal('accountModal');
+    render();
+    showToast(`Deleted account "${target.accountName}".`);
+  }
+
   function deleteAccountById(userId) {
     const target = store.users.find((u) => u.id === userId);
     if (!target) return false;
     pendingDeleteUserId = userId;
     const typeLabel = target.type === 'shop' ? 'Shop Account' : 'Home Account';
+    const last4 = String(target.whatsappNumber || '').slice(-4);
     $('deleteAccountSummary').textContent =
       `You are about to permanently delete "${target.accountName}" (${typeLabel}, +${target.whatsappNumber}) and all ${target.items.length} item(s).`;
+    $('deleteMaskedHint').textContent =
+      `Enter your full registered WhatsApp number ending in ••••${last4} to delete without PIN (OTP verification will replace this in Phase 2).`;
     $('deleteAccountPin').value = '';
-    $('deleteAccountError').classList.add('hidden');
+    $('deleteRecoveryWhatsapp').value = '';
+    showDeleteForgotMode(false);
     openModal('deleteAccountModal');
     setTimeout(() => $('deleteAccountPin').focus(), 50);
     return true;
@@ -476,11 +506,33 @@
       card.classList.toggle('active-filter', card.dataset.filter === activeFilter);
     });
 
-    document.querySelectorAll('.mnav-btn[data-filter]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.filter === activeFilter);
-    });
+    const urgentTotal = soonCount + expiredCount;
+    const mnavBadge = $('mnavExpiringBadge');
+    mnavBadge.textContent = String(urgentTotal);
+    mnavBadge.classList.toggle('hidden', urgentTotal === 0);
 
+    syncMobileNavActive();
     renderList();
+  }
+
+  function syncMobileNavActive(forcedId = null) {
+    const stickerOpen = !$('stickerModal').classList.contains('hidden');
+    const settingsOpen = !$('settingsModal').classList.contains('hidden');
+    const activeId =
+      forcedId ||
+      (stickerOpen
+        ? 'mnavSticker'
+        : settingsOpen
+          ? 'mnavSettings'
+          : activeFilter === 'soon'
+            ? 'mnavSoon'
+            : activeFilter === 'all'
+              ? 'mnavAll'
+              : null);
+
+    document.querySelectorAll('#mobileNav .mnav-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.id === activeId);
+    });
   }
 
   function sortActiveEntries(entries) {
@@ -526,6 +578,16 @@
         return hay.includes(q);
       });
     }
+
+    const SECTION_TITLES = {
+      all: 'All Active Items',
+      soon: 'Expiring Soon',
+      expired: 'Expired Items',
+      safe: 'Fresh / Safe Items',
+      history: 'Completed History',
+    };
+    $('listSectionTitle').textContent = SECTION_TITLES[activeFilter] || 'Items';
+    $('listCountPill').textContent = `${rows.length} item${rows.length === 1 ? '' : 's'}`;
 
     container.innerHTML = '';
     if (rows.length === 0) {
@@ -724,11 +786,13 @@
   // ---------- Modal Helpers ----------
   function openModal(id) {
     $(id).classList.remove('hidden');
+    syncMobileNavActive();
   }
 
   function closeModal(id) {
     $(id).classList.add('hidden');
     if (id === 'scannerModal') stopCamera();
+    syncMobileNavActive();
   }
 
   function openItemModal(prefill = null) {
@@ -1484,6 +1548,57 @@
     $('btnDemoHome').addEventListener('click', () => enterDemoAccount('home'));
     $('btnDemoShop').addEventListener('click', () => enterDemoAccount('shop'));
 
+    $('btnForgotLoginPin').addEventListener('click', () => {
+      $('loginForgotPanel').classList.toggle('hidden');
+      $('loginError').classList.add('hidden');
+      if (!$('loginForgotPanel').classList.contains('hidden')) {
+        $('resetAccountName').focus();
+      }
+    });
+
+    $('btnCancelLoginReset').addEventListener('click', () => {
+      $('loginForgotPanel').classList.add('hidden');
+      $('loginError').classList.add('hidden');
+    });
+
+    $('btnApplyLoginReset').addEventListener('click', () => {
+      const errEl = $('loginError');
+      const phone = normalizeWhatsapp($('loginWhatsapp').value);
+      const acctName = $('resetAccountName').value.trim().toLowerCase();
+      const newPin = $('resetNewPin').value.trim();
+
+      if (!phone) {
+        errEl.textContent = 'Enter your registered WhatsApp number first.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      const target = store.users.find(
+        (u) =>
+          normalizeWhatsapp(u.whatsappNumber) === phone &&
+          u.type === loginType &&
+          u.accountName.trim().toLowerCase() === acctName
+      );
+      if (!target) {
+        errEl.textContent = 'Account name, type, and WhatsApp number do not match.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      if (newPin.length < 4) {
+        errEl.textContent = 'New PIN must be at least 4 characters.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      errEl.classList.add('hidden');
+      target.pin = newPin;
+      saveStore();
+      $('loginForgotPanel').classList.add('hidden');
+      $('resetAccountName').value = '';
+      $('resetNewPin').value = '';
+      $('loginPin').value = '';
+      $('loginPin').focus();
+      showToast(`PIN updated for "${target.accountName}"! You can log in now.`);
+    });
+
     $('btnLogout').addEventListener('click', () => {
       store.activeUserId = null;
       saveStore();
@@ -1543,7 +1658,10 @@
       el.addEventListener('click', () => {
         activeFilter = el.dataset.filter;
         render();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        const toolbar = $('itemsToolbar');
+        if (toolbar && toolbar.scrollIntoView) {
+          toolbar.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
       });
     });
 
@@ -1703,6 +1821,34 @@
       if (acct) deleteAccountById(acct.id);
     });
 
+    $('btnForgotDeletePin').addEventListener('click', () => {
+      showDeleteForgotMode(true);
+      $('deleteRecoveryWhatsapp').focus();
+    });
+
+    $('btnBackToDeletePin').addEventListener('click', () => {
+      showDeleteForgotMode(false);
+      $('deleteAccountPin').focus();
+    });
+
+    $('btnVerifyDeleteWhatsapp').addEventListener('click', () => {
+      const target = store.users.find((u) => u.id === pendingDeleteUserId);
+      if (!target) {
+        closeModal('deleteAccountModal');
+        return;
+      }
+      const enteredPhone = normalizeWhatsapp($('deleteRecoveryWhatsapp').value);
+      const errEl = $('deleteRecoveryError');
+      if (!enteredPhone || enteredPhone !== normalizeWhatsapp(target.whatsappNumber)) {
+        errEl.textContent = 'WhatsApp number does not match this account.';
+        errEl.classList.remove('hidden');
+        $('deleteRecoveryWhatsapp').focus();
+        return;
+      }
+      errEl.classList.add('hidden');
+      executeDeleteAccount(target);
+    });
+
     $('deleteAccountForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const target = store.users.find((u) => u.id === pendingDeleteUserId);
@@ -1713,26 +1859,13 @@
       const enteredPin = $('deleteAccountPin').value.trim();
       const errEl = $('deleteAccountError');
       if (!enteredPin || enteredPin !== target.pin) {
-        errEl.textContent = 'Incorrect PIN. Account was not deleted.';
+        errEl.textContent = 'Incorrect PIN. Use "Forgot PIN?" below if you do not remember it.';
         errEl.classList.remove('hidden');
         $('deleteAccountPin').focus();
         return;
       }
       errEl.classList.add('hidden');
-      store.users = store.users.filter((u) => u.id !== target.id);
-      if (store.activeUserId === target.id) {
-        store.activeUserId = null;
-      }
-      if (selectedLoginUserId === target.id) {
-        selectedLoginUserId = null;
-      }
-      pendingDeleteUserId = null;
-      saveStore();
-      closeModal('deleteAccountModal');
-      closeModal('settingsModal');
-      closeModal('accountModal');
-      render();
-      showToast(`Deleted account "${target.accountName}".`);
+      executeDeleteAccount(target);
     });
 
     $('btnClearAccount').addEventListener('click', () => {

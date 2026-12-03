@@ -125,13 +125,33 @@
           </div>
 
           <div class="form-group">
-            <label for="loginPin">PIN / Password *</label>
+            <div class="label-row">
+              <label for="loginPin">PIN / Password *</label>
+              <button type="button" class="link-btn" id="btnForgotLoginPin">Forgot PIN?</button>
+            </div>
             <input type="password" id="loginPin" required minlength="4" inputmode="numeric" placeholder="Enter your PIN" />
+          </div>
+
+          <div class="recovery-box hidden" id="loginForgotPanel">
+            <strong>Reset PIN via Registered Account Details</strong>
+            <p class="muted-note" style="margin: 4px 0 8px;">Verify your registered Account Name &amp; WhatsApp number to set a new PIN (OTP verification will replace this in Phase 2).</p>
+            <div class="form-group">
+              <label for="resetAccountName">Registered Account / Shop Name *</label>
+              <input type="text" id="resetAccountName" placeholder="Exact account name" />
+            </div>
+            <div class="form-group" style="margin-top: 8px;">
+              <label for="resetNewPin">New 4-Digit PIN *</label>
+              <input type="password" id="resetNewPin" minlength="4" maxlength="12" inputmode="numeric" placeholder="New PIN" />
+            </div>
+            <div class="form-actions" style="margin-top: 10px;">
+              <button type="button" class="btn btn-sm btn-outline" id="btnCancelLoginReset">Cancel</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btnApplyLoginReset">Reset PIN</button>
+            </div>
           </div>
 
           <p class="field-error hidden" id="loginError"></p>
 
-          <button type="submit" class="btn btn-primary btn-lg full-btn">🔓 Log In to ShelfGuard</button>
+          <button type="submit" class="btn btn-primary btn-lg full-btn" id="btnLoginSubmit">🔓 Log In to ShelfGuard</button>
         </form>
 
         <div class="auth-divider"><span>or</span></div>
@@ -239,7 +259,7 @@
     </section>
 
     <!-- Search, Sort & Filter Tabs -->
-    <section class="toolbar">
+    <section class="toolbar" id="itemsToolbar">
       <div class="toolbar-top">
         <div class="search-box">
           <span class="search-icon">🔍</span>
@@ -268,6 +288,10 @@
 
     <!-- Items Container -->
     <main class="items-section">
+      <div class="list-section-head">
+        <h2 class="list-section-title" id="listSectionTitle">All Active Items</h2>
+        <span class="list-count-pill" id="listCountPill">0 items</span>
+      </div>
       <div id="itemsList" class="items-list"></div>
       <div id="emptyState" class="empty-state hidden">
         <div class="empty-emoji">📦</div>
@@ -287,7 +311,7 @@
         <span>Items</span>
       </button>
       <button type="button" class="mnav-btn" id="mnavSoon" data-filter="soon">
-        <span class="mnav-icon">⏰</span>
+        <span class="mnav-icon">⏰ <span class="mnav-badge hidden" id="mnavExpiringBadge">0</span></span>
         <span>Expiring</span>
       </button>
       <button type="button" class="mnav-fab" id="mnavScan" aria-label="Scan QR or Barcode">
@@ -612,8 +636,11 @@
         <div class="form-group full">
           <p class="muted-note" id="deleteAccountSummary" style="margin-bottom: 4px;"></p>
         </div>
-        <div class="form-group full">
-          <label for="deleteAccountPin">Enter Account PIN to Confirm *</label>
+        <div class="form-group full" id="deletePinGroup">
+          <div class="label-row">
+            <label for="deleteAccountPin">Enter Account PIN to Confirm *</label>
+            <button type="button" class="link-btn" id="btnForgotDeletePin">Forgot PIN?</button>
+          </div>
           <input
             type="password"
             id="deleteAccountPin"
@@ -624,7 +651,21 @@
           />
           <p class="field-error hidden" id="deleteAccountError"></p>
         </div>
-        <div class="form-actions full">
+        <div class="form-group full recovery-box hidden" id="deleteForgotPanel">
+          <strong>Verify via Registered WhatsApp Number</strong>
+          <p class="muted-note" id="deleteMaskedHint" style="margin: 4px 0 8px;"></p>
+          <input
+            type="tel"
+            id="deleteRecoveryWhatsapp"
+            placeholder="Enter full registered WhatsApp number"
+          />
+          <p class="field-error hidden" id="deleteRecoveryError"></p>
+          <div class="form-actions" style="margin-top: 10px;">
+            <button type="button" class="btn btn-sm btn-outline" id="btnBackToDeletePin">Use PIN Instead</button>
+            <button type="button" class="btn btn-sm btn-danger-outline" id="btnVerifyDeleteWhatsapp">Verify Number &amp; Delete</button>
+          </div>
+        </div>
+        <div class="form-actions full" id="deletePinActions">
           <button type="button" class="btn btn-outline" data-close="deleteAccountModal">Cancel</button>
           <button type="submit" class="btn btn-danger-outline">🗑️ Verify PIN &amp; Delete</button>
         </div>

@@ -945,8 +945,10 @@ body {
   }
 
   .mnav-btn {
+    position: relative;
     border: none;
     background: transparent;
+    border-radius: 12px;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -956,11 +958,44 @@ body {
     font-weight: 700;
     color: var(--muted);
     cursor: pointer;
-    padding: 4px 2px;
+    padding: 6px 4px;
+    transition: background 0.15s ease, color 0.15s ease;
   }
 
-  .mnav-btn.active { color: var(--primary); }
-  .mnav-icon { font-size: 1.15rem; line-height: 1.1; }
+  .mnav-btn.active {
+    color: var(--primary-hover);
+    background: var(--primary-soft);
+  }
+
+  .mnav-btn.active::before {
+    content: '';
+    position: absolute;
+    top: -6px;
+    left: 22%;
+    right: 22%;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--primary);
+  }
+
+  .mnav-icon {
+    position: relative;
+    font-size: 1.15rem;
+    line-height: 1.1;
+  }
+
+  .mnav-badge {
+    position: absolute;
+    top: -5px;
+    right: -12px;
+    background: var(--danger);
+    color: #fff;
+    font-size: 0.62rem;
+    font-weight: 800;
+    padding: 1px 5px;
+    border-radius: 999px;
+    line-height: 1.2;
+  }
 
   .mnav-fab {
     justify-self: center;
@@ -1060,6 +1095,62 @@ body {
 
 .field-error { color: var(--danger); font-size: 0.78rem; font-weight: 600; margin: 0; }
 .field-hint { color: var(--warn); font-size: 0.75rem; font-weight: 600; margin-top: 2px; }
+
+.label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.recovery-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 12px;
+  font-size: 0.84rem;
+}
+
+.toolbar {
+  scroll-margin-top: 86px;
+}
+
+.list-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.list-section-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.list-count-pill {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted);
+}
 
 .checkbox-row {
   display: flex;
