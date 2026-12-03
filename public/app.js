@@ -682,12 +682,14 @@
   function openItemModal(prefill = null) {
     const acct = getActiveAccount();
     const isEdit = Boolean(prefill && prefill.id);
+    const showBarcodeHint = Boolean(prefill && prefill.needsManualExpiry);
     $('itemModalTitle').textContent = isEdit ? '✏️ Edit Item' : `➕ Add Item (${acct.accountName})`;
     $('fieldId').value = isEdit ? prefill.id : '';
     $('fieldCode').value = prefill?.code || '';
     $('fieldName').value = prefill?.name || '';
     $('fieldCategory').value = prefill?.category || 'Groceries';
-    $('fieldExpiry').value = prefill?.expiryDate || formatDateInput(addDays(todayLocal(), 7));
+    $('fieldExpiry').value = prefill?.expiryDate || '';
+    $('expiryScanHint').classList.toggle('hidden', !showBarcodeHint);
     $('fieldQty').value = prefill?.qty || 1;
     $('fieldPrice').value = prefill?.price ?? '';
     $('fieldRemindDays').value = prefill?.remindDays ?? acct.defaultReminderDays ?? 3;
@@ -695,7 +697,13 @@
     $('fieldRack').value = prefill?.rack || '';
     $('fieldNotes').value = prefill?.notes || '';
     openModal('itemModal');
-    setTimeout(() => $('fieldName').focus(), 50);
+    setTimeout(() => {
+      if (prefill?.name && !$('fieldExpiry').value) {
+        $('fieldExpiry').focus();
+      } else {
+        $('fieldName').focus();
+      }
+    }, 50);
   }
 
   // ---------- QR / Barcode Parsing & Scanning ----------
@@ -739,16 +747,17 @@
         code,
         name: catalogHit.name,
         category: catalogHit.category,
-        expiryDate: formatDateInput(addDays(todayLocal(), catalogHit.days || 30)),
+        expiryDate: '',
+        needsManualExpiry: true,
         qty: 1,
         price: catalogHit.price ?? '',
       });
-      showToast(`Barcode matched: ${catalogHit.name}`);
+      showToast(`Barcode matched: ${catalogHit.name}. Enter expiry date from the pack.`);
       return;
     }
 
-    openItemModal({ code, name: '', expiryDate: formatDateInput(addDays(todayLocal(), 7)) });
-    showToast('Code scanned! Enter item name and expiry date.');
+    openItemModal({ code, name: '', expiryDate: '', needsManualExpiry: true });
+    showToast('Barcode scanned! Enter item name and expiry date.');
   }
 
   async function startCamera() {
@@ -1510,6 +1519,11 @@
     // Save Item Form
     $('itemForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!$('fieldExpiry').value) {
+        showToast('Expiry date is required.');
+        $('fieldExpiry').focus();
+        return;
+      }
       const acct = getActiveAccount();
       const id = $('fieldId').value.trim();
       const existing = id ? acct.items.find((i) => i.id === id) : null;
@@ -1532,7 +1546,6 @@
         barcodeCatalog[itemData.code] = {
           name: itemData.name,
           category: itemData.category,
-          days: Math.max(1, daysUntil(itemData.expiryDate)),
           price: itemData.price || '',
         };
         localStorage.setItem(CATALOG_KEY, JSON.stringify(barcodeCatalog));
