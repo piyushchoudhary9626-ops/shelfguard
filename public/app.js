@@ -43,6 +43,7 @@
   let signupType = 'home';
   let loginType = 'home';
   let selectedLoginUserId = null;
+  let pendingDeleteUserId = null;
   let lastUndoAction = null;
   let toastTimer = null;
   let cameraStream = null;
@@ -244,22 +245,14 @@
   function deleteAccountById(userId) {
     const target = store.users.find((u) => u.id === userId);
     if (!target) return false;
-    const typeLabel = target.type === 'shop' ? 'Shop' : 'Home';
-    if (!confirm(`Permanently delete "${target.accountName}" (${typeLabel} Account, +${target.whatsappNumber}) and all its items?`)) {
-      return false;
-    }
-    store.users = store.users.filter((u) => u.id !== userId);
-    if (store.activeUserId === userId) {
-      store.activeUserId = null;
-    }
-    if (selectedLoginUserId === userId) {
-      selectedLoginUserId = null;
-    }
-    saveStore();
-    closeModal('settingsModal');
-    closeModal('accountModal');
-    render();
-    showToast(`Deleted account "${target.accountName}".`);
+    pendingDeleteUserId = userId;
+    const typeLabel = target.type === 'shop' ? 'Shop Account' : 'Home Account';
+    $('deleteAccountSummary').textContent =
+      `You are about to permanently delete "${target.accountName}" (${typeLabel}, +${target.whatsappNumber}) and all ${target.items.length} item(s).`;
+    $('deleteAccountPin').value = '';
+    $('deleteAccountError').classList.add('hidden');
+    openModal('deleteAccountModal');
+    setTimeout(() => $('deleteAccountPin').focus(), 50);
     return true;
   }
 
@@ -1708,6 +1701,38 @@
     $('btnDeleteAccount').addEventListener('click', () => {
       const acct = getActiveAccount();
       if (acct) deleteAccountById(acct.id);
+    });
+
+    $('deleteAccountForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const target = store.users.find((u) => u.id === pendingDeleteUserId);
+      if (!target) {
+        closeModal('deleteAccountModal');
+        return;
+      }
+      const enteredPin = $('deleteAccountPin').value.trim();
+      const errEl = $('deleteAccountError');
+      if (!enteredPin || enteredPin !== target.pin) {
+        errEl.textContent = 'Incorrect PIN. Account was not deleted.';
+        errEl.classList.remove('hidden');
+        $('deleteAccountPin').focus();
+        return;
+      }
+      errEl.classList.add('hidden');
+      store.users = store.users.filter((u) => u.id !== target.id);
+      if (store.activeUserId === target.id) {
+        store.activeUserId = null;
+      }
+      if (selectedLoginUserId === target.id) {
+        selectedLoginUserId = null;
+      }
+      pendingDeleteUserId = null;
+      saveStore();
+      closeModal('deleteAccountModal');
+      closeModal('settingsModal');
+      closeModal('accountModal');
+      render();
+      showToast(`Deleted account "${target.accountName}".`);
     });
 
     $('btnClearAccount').addEventListener('click', () => {

@@ -601,6 +601,37 @@
     </div>
   </div>
 
+  <!-- Delete Account PIN Verification Modal -->
+  <div class="modal hidden" id="deleteAccountModal" role="dialog" aria-modal="true" aria-labelledby="deleteAccountTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="deleteAccountTitle">🗑️ Confirm Account Deletion</h2>
+        <button type="button" class="close-btn" data-close="deleteAccountModal">&times;</button>
+      </div>
+      <form id="deleteAccountForm" class="modal-body form-grid">
+        <div class="form-group full">
+          <p class="muted-note" id="deleteAccountSummary" style="margin-bottom: 4px;"></p>
+        </div>
+        <div class="form-group full">
+          <label for="deleteAccountPin">Enter Account PIN to Confirm *</label>
+          <input
+            type="password"
+            id="deleteAccountPin"
+            required
+            minlength="4"
+            inputmode="numeric"
+            placeholder="Enter your PIN"
+          />
+          <p class="field-error hidden" id="deleteAccountError"></p>
+        </div>
+        <div class="form-actions full">
+          <button type="button" class="btn btn-outline" data-close="deleteAccountModal">Cancel</button>
+          <button type="submit" class="btn btn-danger-outline">🗑️ Verify PIN &amp; Delete</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Toast with Undo -->
   <div class="toast hidden" id="toast">
     <span id="toastMessage">Saved!</span>
