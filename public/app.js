@@ -1,0 +1,1646 @@
+(() => {
+  'use strict';
+
+  const STORAGE_KEY = 'shelfguard_app_v3';
+  const CATALOG_KEY = 'shelfguard_barcode_catalog_v1';
+
+  const DEFAULT_CATALOG = {
+    '8901058851595': { name: 'Instant Noodles Pack', category: 'Groceries', days: 180, price: 14 },
+    '8901725121112': { name: 'Iodized Salt 1kg', category: 'Groceries', days: 365, price: 28 },
+    '8901262010023': { name: 'Salted Butter 100g', category: 'Dairy', days: 90, price: 58 },
+    '8901491101837': { name: 'Classic Biscuit Pack', category: 'Bakery', days: 120, price: 10 },
+    '8901396317203': { name: 'Antiseptic Liquid 250ml', category: 'Medicines', days: 540, price: 145 },
+  };
+
+  const CATEGORY_TIPS = {
+    Dairy: 'Tip: Store refrigerated below 4°C; check seal before use.',
+    Medicines: 'Tip: Keep in a cool, dry place away from direct sunlight.',
+    Bakery: 'Tip: Keep airtight; prioritize consumption before staleness.',
+    'Fruits & Veg': 'Tip: Separate ripe items to avoid faster spoilage.',
+    Groceries: 'Tip: Store in dry airtight containers (FIFO rotation).',
+    Cosmetics: 'Tip: Check Period-After-Opening (PAO) symbol on pack.',
+    Beverages: 'Tip: Refrigerate once opened and consume within 48 hours.',
+    Other: 'Tip: Label container with a ShelfGuard QR sticker.',
+  };
+
+  const CATEGORY_ICONS = {
+    Dairy: '🥛',
+    Medicines: '💊',
+    Bakery: '🍞',
+    'Fruits & Veg': '🥬',
+    Groceries: '🛒',
+    Cosmetics: '🧴',
+    Beverages: '🥤',
+    Other: '📦',
+  };
+
+  let store = loadLocalStore();
+  let barcodeCatalog = loadCatalog();
+  let serverHealth = { whatsappCloudConfigured: false, webhookConfigured: false, online: false };
+  let activeFilter = 'all';
+  let searchQuery = '';
+  let sortBy = 'expiry';
+  let signupType = 'home';
+  let selectedLoginUserId = null;
+  let lastUndoAction = null;
+  let toastTimer = null;
+  let cameraStream = null;
+  let scanFrameId = null;
+  let html5Scanner = null;
+
+  const $ = (id) => document.getElementById(id);
+
+  function createDefaultStore() {
+    return { activeUserId: null, users: [] };
+  }
+
+  function normalizeUser(u) {
+    const type = u?.type === 'shop' ? 'shop' : 'home';
+    return {
+      id: String(u?.id || `usr_${Date.now()}`),
+      type,
+      accountName: String(u?.accountName || (type === 'shop' ? 'My Shop' : 'My Home')),
+      whatsappNumber: String(u?.whatsappNumber || ''),
+      pin: String(u?.pin || ''),
+      defaultReminderDays: Number(u?.defaultReminderDays || (type === 'shop' ? 15 : 3)),
+      alertTime: /^\d{2}:\d{2}$/.test(String(u?.alertTime || '')) ? u.alertTime : '09:00',
+      notificationsEnabled: u?.notificationsEnabled !== false,
+      lastAlertDate: String(u?.lastAlertDate || ''),
+      lastAlertSignature: String(u?.lastAlertSignature || ''),
+      alertLogs: Array.isArray(u?.alertLogs) ? u.alertLogs.slice(0, 30) : [],
+      createdAt: String(u?.createdAt || new Date().toISOString()),
+      items: Array.isArray(u?.items) ? u.items : [],
+      history: Array.isArray(u?.history) ? u.history : [],
+    };
+  }
+
+  function normalizeStore(raw) {
+    if (!raw || typeof raw !== 'object') return createDefaultStore();
+    const users = Array.isArray(raw.users) ? raw.users.map(normalizeUser) : [];
+    const activeExists = users.some((u) => u.id === raw.activeUserId);
+    return {
+      activeUserId: activeExists ? raw.activeUserId : null,
+      users,
+    };
+  }
+
+  function getActiveAccount() {
+    if (!store.activeUserId) return null;
+    return store.users.find((u) => u.id === store.activeUserId) || null;
+  }
+
+  function isShopAccount() {
+    const acct = getActiveAccount();
+    return Boolean(acct && acct.type === 'shop');
+  }
+
+  // ---------- Phone Normalization & Validation ----------
+  function normalizeWhatsapp(raw) {
+    const digits = String(raw || '').replace(/\D/g, '');
+    if (digits.length === 10 && /^[6-9]/.test(digits)) {
+      return `91${digits}`;
+    }
+    if (digits.length >= 10 && digits.length <= 15) {
+      return digits;
+    }
+    return '';
+  }
+
+  function formatDisplayWhatsapp(digits) {
+    return digits ? `+${digits}` : 'Not linked';
+  }
+
+  // ---------- Date Helpers (Local Midnight) ----------
+  function todayLocal() {
+    const n = new Date();
+    return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  }
+
+  function parseLocalDate(str) {
+    if (!str || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return todayLocal();
+    const [y, m, d] = str.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  function formatDateInput(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function addDays(baseDate, days) {
+    const d = new Date(baseDate.getTime());
+    d.setDate(d.getDate() + Number(days || 0));
+    return d;
+  }
+
+  function daysUntil(expiryStr) {
+    const diffMs = parseLocalDate(expiryStr).getTime() - todayLocal().getTime();
+    return Math.round(diffMs / 86400000);
+  }
+
+  function formatReadableDate(str) {
+    return parseLocalDate(str).toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  }
+
+  // ---------- Persistence ----------
+  function loadLocalStore() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? normalizeStore(JSON.parse(raw)) : createDefaultStore();
+    } catch {
+      return createDefaultStore();
+    }
+  }
+
+  function loadCatalog() {
+    try {
+      const raw = localStorage.getItem(CATALOG_KEY);
+      return raw ? { ...DEFAULT_CATALOG, ...JSON.parse(raw) } : { ...DEFAULT_CATALOG };
+    } catch {
+      return { ...DEFAULT_CATALOG };
+    }
+  }
+
+  async function saveStore(syncRemote = true) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    if (syncRemote) {
+      try {
+        await fetch('/api/store', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(store),
+        });
+      } catch {
+        // Static hosting or offline mode uses localStorage seamlessly
+      }
+    }
+  }
+
+  async function fetchServerStatusAndHydrate() {
+    try {
+      const healthRes = await fetch('/api/health');
+      if (healthRes.ok) {
+        const h = await healthRes.json();
+        serverHealth = {
+          online: true,
+          whatsappCloudConfigured: Boolean(h.whatsappCloudConfigured),
+          webhookConfigured: Boolean(h.webhookConfigured),
+        };
+      }
+    } catch {
+      serverHealth = { online: false, whatsappCloudConfigured: false, webhookConfigured: false };
+    }
+
+    try {
+      const res = await fetch('/api/store');
+      if (!res.ok) return;
+      const remote = normalizeStore(await res.json());
+      if (remote.users.length > 0 && store.users.length === 0) {
+        store = remote;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+        render();
+      }
+    } catch {
+      // Ignore when served without Node backend
+    }
+  }
+
+  // ---------- Auth View (Sign Up & Log In) ----------
+  function showAuthTab(tab) {
+    const isSignup = tab === 'signup';
+    $('tabSignup').classList.toggle('active', isSignup);
+    $('tabLogin').classList.toggle('active', !isSignup);
+    $('signupForm').classList.toggle('hidden', !isSignup);
+    $('loginForm').classList.toggle('hidden', isSignup);
+    $('signupError').classList.add('hidden');
+    $('loginError').classList.add('hidden');
+    if (!isSignup) renderSavedLoginChips();
+  }
+
+  function setSignupType(type) {
+    signupType = type === 'shop' ? 'shop' : 'home';
+    $('signupTypeHome').classList.toggle('active', signupType === 'home');
+    $('signupTypeShop').classList.toggle('active', signupType === 'shop');
+    $('signupNameLabel').textContent =
+      signupType === 'shop' ? 'Shop / Business Name *' : 'Full Name / Home Name *';
+    $('signupName').placeholder =
+      signupType === 'shop' ? 'e.g. Green Mart Kirana' : 'e.g. Rahul Home Kitchen';
+    $('signupRemindDays').value = signupType === 'shop' ? '15' : '3';
+  }
+
+  function renderSavedLoginChips() {
+    const box = $('savedAccountsBox');
+    const list = $('savedAccountsList');
+    list.innerHTML = '';
+    if (store.users.length === 0) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    for (const user of store.users) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'saved-account-chip';
+      const icon = user.type === 'shop' ? '🏪' : '🏠';
+      btn.textContent = `${icon} ${user.accountName} (+${user.whatsappNumber})`;
+      btn.addEventListener('click', () => {
+        selectedLoginUserId = user.id;
+        $('loginWhatsapp').value = user.whatsappNumber;
+        $('loginPin').value = '';
+        $('loginPin').focus();
+      });
+      list.appendChild(btn);
+    }
+  }
+
+  function openAccountSwitcherModal() {
+    const list = $('modalAccountsList');
+    list.innerHTML = '';
+    for (const user of store.users) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `account-option-card${user.id === store.activeUserId ? ' selected' : ''}`;
+      const icon = user.type === 'shop' ? '🏪' : '🏠';
+      const label = user.type === 'shop' ? 'Shop Account' : 'Home Account';
+      card.innerHTML = `
+        <div class="account-option-head">
+          <span class="account-emoji">${icon}</span>
+          <div>
+            <strong>${escapeHtml(user.accountName)} (${label})</strong>
+            <span class="account-meta">${user.items.length} active items • +${escapeHtml(user.whatsappNumber)}</span>
+          </div>
+        </div>
+        <p>${user.id === store.activeUserId ? 'Currently active account' : 'Click to switch to this account'}</p>
+      `;
+      card.addEventListener('click', () => {
+        store.activeUserId = user.id;
+        activeFilter = 'all';
+        searchQuery = '';
+        $('searchInput').value = '';
+        saveStore();
+        closeModal('accountModal');
+        render();
+        runAutoExpiryEngine();
+        showToast(`Switched to ${user.accountName}`);
+      });
+      list.appendChild(card);
+    }
+    openModal('accountModal');
+  }
+
+  function enterDemoAccount(type) {
+    const demoId = type === 'shop' ? 'demo_shop_user' : 'demo_home_user';
+    let user = store.users.find((u) => u.id === demoId);
+    if (!user) {
+      user = normalizeUser({
+        id: demoId,
+        type,
+        accountName: type === 'shop' ? 'Demo Green Mart' : 'Demo Home Kitchen',
+        whatsappNumber: type === 'shop' ? '919999900002' : '919999900001',
+        pin: '1234',
+        defaultReminderDays: type === 'shop' ? 15 : 3,
+        alertTime: '00:00',
+      });
+      store.users.push(user);
+    }
+    store.activeUserId = user.id;
+    if (user.items.length === 0) {
+      seedDemoItemsForUser(user);
+    }
+    saveStore();
+    render();
+    runAutoExpiryEngine();
+    showToast(`Logged into ${user.accountName} (PIN: 1234)`);
+  }
+
+  // ---------- Item Classification ----------
+  function getItemStatus(item) {
+    const acct = getActiveAccount();
+    const left = daysUntil(item.expiryDate);
+    const threshold = Number(item.remindDays ?? acct?.defaultReminderDays ?? 3);
+    if (left < 0) return { key: 'expired', left, label: `Expired ${Math.abs(left)}d ago` };
+    if (left === 0) return { key: 'soon', left, label: 'Expires Today!' };
+    if (left <= threshold) return { key: 'soon', left, label: `${left}d left` };
+    return { key: 'safe', left, label: `${left}d left` };
+  }
+
+  // ---------- Rendering ----------
+  function render() {
+    const acct = getActiveAccount();
+    const isLoggedIn = Boolean(acct);
+
+    $('authView').classList.toggle('hidden', isLoggedIn);
+    $('appShell').classList.toggle('hidden', !isLoggedIn);
+
+    if (!isLoggedIn) {
+      renderSavedLoginChips();
+      return;
+    }
+
+    const shop = acct.type === 'shop';
+    const defaultDays = Number(acct.defaultReminderDays || (shop ? 15 : 3));
+
+    $('appShell').classList.toggle('theme-shop', shop);
+    $('accountSubtitle').textContent = shop
+      ? `${acct.accountName} • Shop Account`
+      : `${acct.accountName} • Home Account`;
+
+    const strip = $('accountStrip');
+    strip.classList.toggle('is-shop', shop);
+    $('activeAccountBadge').textContent = shop ? 'SHOP ACCOUNT' : 'HOME ACCOUNT';
+    $('activeAccountDesc').textContent = shop
+      ? `${acct.accountName}: Batches, racks & clearance tracking.`
+      : `${acct.accountName}: Household groceries, dairy & medicines.`;
+    $('activeWaPill').textContent = `💬 WhatsApp Alerts: ${formatDisplayWhatsapp(acct.whatsappNumber)}`;
+
+    $('statSoonHint').textContent = `Within ${defaultDays} days`;
+    document.querySelectorAll('.shop-only').forEach((el) => el.classList.toggle('hidden', !shop));
+
+    let soonCount = 0;
+    let expiredCount = 0;
+    let safeCount = 0;
+    const urgentItems = [];
+
+    for (const item of acct.items) {
+      const st = getItemStatus(item);
+      if (st.key === 'expired') {
+        expiredCount++;
+        urgentItems.push({ item, st });
+      } else if (st.key === 'soon') {
+        soonCount++;
+        urgentItems.push({ item, st });
+      } else {
+        safeCount++;
+      }
+    }
+
+    const savedValue = acct.history
+      .filter((h) => h.outcome === 'used')
+      .reduce((acc, h) => acc + Number(h.price || 0) * Number(h.qty || 1), 0);
+
+    $('statSoon').textContent = String(soonCount);
+    $('statExpired').textContent = String(expiredCount);
+    $('statSafe').textContent = String(safeCount);
+    $('statSaved').textContent = `₹${savedValue}`;
+    $('statSavedCount').textContent = `${acct.history.length} items completed`;
+    $('alertCountBadge').textContent = String(soonCount + expiredCount);
+
+    $('btnBulkClearExpired').classList.toggle('hidden', expiredCount === 0 || activeFilter === 'history');
+
+    const banner = $('reminderBanner');
+    const permGranted = 'Notification' in window && Notification.permission === 'granted';
+    $('btnEnableBrowserPush').classList.toggle('hidden', permGranted || !('Notification' in window));
+
+    if (urgentItems.length > 0) {
+      banner.classList.remove('hidden');
+      const preview = urgentItems
+        .slice(0, 3)
+        .map(({ item, st }) => `${item.name} (${st.label})`)
+        .join(', ');
+      $('reminderHeadline').textContent =
+        expiredCount > 0
+          ? `🚨 ${expiredCount} expired and ${soonCount} expiring soon in ${acct.accountName}!`
+          : `⚠️ ${soonCount} item(s) expiring soon in ${acct.accountName}!`;
+      $('reminderDetail').textContent =
+        urgentItems.length > 3 ? `${preview} +${urgentItems.length - 3} more` : preview;
+      $('autoAlertStatusLine').textContent = permGranted
+        ? `🟢 Auto-notifications active • Daily check at ${acct.alertTime || '09:00'}`
+        : `🟡 Allow browser notifications once so alerts pop up automatically at ${acct.alertTime || '09:00'}`;
+    } else {
+      banner.classList.add('hidden');
+    }
+
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.filter === activeFilter);
+    });
+
+    document.querySelectorAll('.stat-card').forEach((card) => {
+      card.classList.toggle('active-filter', card.dataset.filter === activeFilter);
+    });
+
+    document.querySelectorAll('.mnav-btn[data-filter]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.filter === activeFilter);
+    });
+
+    renderList();
+  }
+
+  function sortActiveEntries(entries) {
+    const copy = [...entries];
+    if (sortBy === 'newest') {
+      copy.sort((a, b) => Number(b.item.createdAt || 0) - Number(a.item.createdAt || 0));
+    } else if (sortBy === 'value') {
+      copy.sort(
+        (a, b) =>
+          Number(b.item.price || 0) * Number(b.item.qty || 1) -
+          Number(a.item.price || 0) * Number(a.item.qty || 1)
+      );
+    } else if (sortBy === 'name') {
+      copy.sort((a, b) => a.item.name.localeCompare(b.item.name));
+    } else {
+      copy.sort((a, b) => a.st.left - b.st.left);
+    }
+    return copy;
+  }
+
+  function renderList() {
+    const acct = getActiveAccount();
+    if (!acct) return;
+    const shop = acct.type === 'shop';
+    const container = $('itemsList');
+    const empty = $('emptyState');
+    const q = searchQuery.trim().toLowerCase();
+
+    let rows = [];
+    if (activeFilter === 'history') {
+      rows = [...acct.history].sort((a, b) => new Date(b.closedAt) - new Date(a.closedAt));
+    } else {
+      const filtered = acct.items
+        .map((item) => ({ item, st: getItemStatus(item) }))
+        .filter(({ st }) => activeFilter === 'all' || st.key === activeFilter);
+      rows = sortActiveEntries(filtered);
+    }
+
+    if (q) {
+      rows = rows.filter((entry) => {
+        const obj = activeFilter === 'history' ? entry : entry.item;
+        const hay = `${obj.name} ${obj.category} ${obj.code || ''} ${obj.batch || ''} ${obj.rack || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    container.innerHTML = '';
+    if (rows.length === 0) {
+      empty.classList.remove('hidden');
+      $('emptyTitle').textContent =
+        activeFilter === 'history'
+          ? `No completed items in ${acct.accountName}`
+          : `No items in ${acct.accountName}`;
+      $('emptyDesc').textContent =
+        activeFilter === 'history'
+          ? 'Items you mark as Finished or Sold will appear here.'
+          : 'Scan a QR/barcode or click "Add Item Manually" to create your first entry.';
+      return;
+    }
+
+    empty.classList.add('hidden');
+    const frag = document.createDocumentFragment();
+
+    for (const entry of rows) {
+      if (activeFilter === 'history') {
+        frag.appendChild(buildHistoryCard(entry));
+      } else {
+        frag.appendChild(buildActiveCard(entry.item, entry.st, shop));
+      }
+    }
+    container.appendChild(frag);
+  }
+
+  function buildActiveCard(item, st, shop) {
+    const card = document.createElement('article');
+    card.className = `item-card status-${st.key}`;
+
+    const pillClass =
+      st.key === 'expired' ? 'pill-expired' : st.key === 'soon' ? 'pill-soon' : 'pill-safe';
+    const finishLabel = shop ? '✅ Sold / Clear' : '✅ Mark Finished';
+    const waLabel = shop && st.key === 'soon' ? '🏷️ 20% Offer' : '💬 Share';
+    const tip = CATEGORY_TIPS[item.category] || CATEGORY_TIPS.Other;
+    const catIcon = CATEGORY_ICONS[item.category] || '📦';
+    const barColor = st.key === 'expired' ? 'var(--danger)' : st.key === 'soon' ? 'var(--warn)' : 'var(--ok)';
+    const barPct = st.left <= 0 ? 100 : Math.max(10, Math.min(100, Math.round((st.left / 30) * 100)));
+
+    card.innerHTML = `
+      <div class="item-top">
+        <div class="item-identity">
+          <span class="cat-avatar" aria-hidden="true">${catIcon}</span>
+          <div>
+            <h3 class="item-title">${escapeHtml(item.name)}</h3>
+            <span class="item-cat">${escapeHtml(item.category)}${item.code ? ` • #${escapeHtml(item.code.slice(0, 18))}` : ''}</span>
+          </div>
+        </div>
+        <span class="status-pill ${pillClass}">${escapeHtml(st.label)}</span>
+      </div>
+      <div class="freshness-bar" aria-hidden="true">
+        <div class="freshness-fill" style="width:${barPct}%;background:${barColor}"></div>
+      </div>
+      <div class="item-meta">
+        <span class="meta-chip">📅 ${formatReadableDate(item.expiryDate)}</span>
+        ${item.price ? `<span class="meta-chip">₹${Number(item.price) * Number(item.qty || 1)}</span>` : ''}
+        ${shop && item.batch ? `<span class="meta-chip">🔖 ${escapeHtml(item.batch)}</span>` : ''}
+        ${shop && item.rack ? `<span class="meta-chip">📍 ${escapeHtml(item.rack)}</span>` : ''}
+        <span class="qty-stepper" title="Adjust quantity">
+          <button type="button" class="qty-btn" data-action="dec">−</button>
+          <strong>${item.qty || 1}</strong>
+          <button type="button" class="qty-btn" data-action="inc">+</button>
+        </span>
+      </div>
+      ${item.notes ? `<div class="muted-note" style="margin:0">${escapeHtml(item.notes)}</div>` : ''}
+      ${st.key !== 'safe' ? `<div class="tip-pill">${escapeHtml(tip)}</div>` : ''}
+      <div class="item-actions">
+        <button type="button" class="btn btn-sm btn-finish" data-action="finish">${finishLabel}</button>
+        <button type="button" class="btn btn-sm btn-outline" data-action="whatsapp">${waLabel}</button>
+        <button type="button" class="btn btn-sm btn-outline" data-action="sticker" title="QR Sticker">🏷️</button>
+        <button type="button" class="btn btn-sm btn-outline" data-action="edit" title="Edit">✏️</button>
+        <button type="button" class="btn btn-sm btn-danger-outline" data-action="delete" title="Remove">🗑️</button>
+      </div>
+    `;
+
+    card.querySelector('[data-action="dec"]').addEventListener('click', () => adjustQty(item.id, -1));
+    card.querySelector('[data-action="inc"]').addEventListener('click', () => adjustQty(item.id, 1));
+    card.querySelector('[data-action="finish"]').addEventListener('click', () => markFinished(item.id, 'used'));
+    card.querySelector('[data-action="whatsapp"]').addEventListener('click', () => shareSingleWhatsApp(item, st));
+    card.querySelector('[data-action="sticker"]').addEventListener('click', () => openStickerForItem(item));
+    card.querySelector('[data-action="edit"]').addEventListener('click', () => openItemModal(item));
+    card.querySelector('[data-action="delete"]').addEventListener('click', () => removeItem(item.id));
+    return card;
+  }
+
+  function buildHistoryCard(entry) {
+    const card = document.createElement('article');
+    card.className = 'item-card status-history';
+    const outcomeText = entry.outcome === 'used' ? 'Completed / Sold' : 'Removed';
+    card.innerHTML = `
+      <div class="item-top">
+        <div>
+          <h3 class="item-title">${escapeHtml(entry.name)}</h3>
+          <span class="item-cat">${escapeHtml(entry.category)} • Closed ${new Date(entry.closedAt).toLocaleDateString('en-IN')}</span>
+        </div>
+        <span class="status-pill pill-history">${outcomeText}</span>
+      </div>
+      <div class="item-meta">
+        <span>Qty: ${entry.qty || 1}</span>
+        ${entry.price ? `<span>Value: ₹${Number(entry.price) * Number(entry.qty || 1)}</span>` : ''}
+      </div>
+      <div class="item-actions">
+        <button type="button" class="btn btn-sm btn-outline" data-action="readd">🔄 Add Again</button>
+        <button type="button" class="btn btn-sm btn-danger-outline" data-action="purge">🗑️ Delete</button>
+      </div>
+    `;
+    card.querySelector('[data-action="readd"]').addEventListener('click', () => {
+      const acct = getActiveAccount();
+      openItemModal({
+        name: entry.name,
+        category: entry.category,
+        code: entry.code || '',
+        qty: entry.qty || 1,
+        price: entry.price || '',
+        expiryDate: formatDateInput(addDays(todayLocal(), Number(acct.defaultReminderDays || 3) + 7)),
+      });
+    });
+    card.querySelector('[data-action="purge"]').addEventListener('click', () => {
+      const acct = getActiveAccount();
+      acct.history = acct.history.filter((h) => h.id !== entry.id);
+      saveStore();
+      render();
+    });
+    return card;
+  }
+
+  // ---------- Item Actions ----------
+  function adjustQty(id, delta) {
+    const acct = getActiveAccount();
+    const item = acct.items.find((i) => i.id === id);
+    if (!item) return;
+    const nextQty = Number(item.qty || 1) + delta;
+    if (nextQty <= 0) {
+      markFinished(id, 'used');
+      return;
+    }
+    item.qty = nextQty;
+    saveStore();
+    render();
+  }
+
+  function markFinished(id, outcome) {
+    const acct = getActiveAccount();
+    const idx = acct.items.findIndex((i) => i.id === id);
+    if (idx === -1) return;
+    const [removed] = acct.items.splice(idx, 1);
+    const histEntry = {
+      ...removed,
+      outcome,
+      closedAt: new Date().toISOString(),
+    };
+    acct.history.unshift(histEntry);
+    saveStore();
+    render();
+
+    showToast(`"${removed.name}" marked finished and removed from active alerts.`, () => {
+      acct.history = acct.history.filter((h) => h.id !== histEntry.id || h.closedAt !== histEntry.closedAt);
+      acct.items.push(removed);
+      saveStore();
+      render();
+    });
+  }
+
+  function removeItem(id) {
+    const acct = getActiveAccount();
+    const idx = acct.items.findIndex((i) => i.id === id);
+    if (idx === -1) return;
+    const [removed] = acct.items.splice(idx, 1);
+    saveStore();
+    render();
+
+    showToast(`"${removed.name}" removed.`, () => {
+      acct.items.push(removed);
+      saveStore();
+      render();
+    });
+  }
+
+  function clearAllExpired() {
+    const acct = getActiveAccount();
+    const expired = acct.items.filter((i) => getItemStatus(i).key === 'expired');
+    if (expired.length === 0) return;
+    if (!confirm(`Remove all ${expired.length} expired item(s) from ${acct.accountName}?`)) return;
+
+    const expiredIds = new Set(expired.map((i) => i.id));
+    acct.items = acct.items.filter((i) => !expiredIds.has(i.id));
+    const closedAt = new Date().toISOString();
+    expired.forEach((item) => acct.history.unshift({ ...item, outcome: 'removed', closedAt }));
+    saveStore();
+    render();
+    showToast(`Cleared ${expired.length} expired item(s).`);
+  }
+
+  // ---------- Modal Helpers ----------
+  function openModal(id) {
+    $(id).classList.remove('hidden');
+  }
+
+  function closeModal(id) {
+    $(id).classList.add('hidden');
+    if (id === 'scannerModal') stopCamera();
+  }
+
+  function openItemModal(prefill = null) {
+    const acct = getActiveAccount();
+    const isEdit = Boolean(prefill && prefill.id);
+    $('itemModalTitle').textContent = isEdit ? '✏️ Edit Item' : `➕ Add Item (${acct.accountName})`;
+    $('fieldId').value = isEdit ? prefill.id : '';
+    $('fieldCode').value = prefill?.code || '';
+    $('fieldName').value = prefill?.name || '';
+    $('fieldCategory').value = prefill?.category || 'Groceries';
+    $('fieldExpiry').value = prefill?.expiryDate || formatDateInput(addDays(todayLocal(), 7));
+    $('fieldQty').value = prefill?.qty || 1;
+    $('fieldPrice').value = prefill?.price ?? '';
+    $('fieldRemindDays').value = prefill?.remindDays ?? acct.defaultReminderDays ?? 3;
+    $('fieldBatch').value = prefill?.batch || '';
+    $('fieldRack').value = prefill?.rack || '';
+    $('fieldNotes').value = prefill?.notes || '';
+    openModal('itemModal');
+    setTimeout(() => $('fieldName').focus(), 50);
+  }
+
+  // ---------- QR / Barcode Parsing & Scanning ----------
+  function handleDecodedPayload(rawText) {
+    const code = String(rawText || '').trim();
+    if (!code) return;
+
+    stopCamera();
+    closeModal('scannerModal');
+
+    if (code.startsWith('SG|')) {
+      const parts = code.split('|');
+      const name = parts[1] || 'Scanned Item';
+      const category = parts[2] || 'Groceries';
+      const days = Number(parts[3] || 7);
+      const qty = Number(parts[4] || 1);
+      const price = parts[5] !== undefined && parts[5] !== '' ? Number(parts[5]) : '';
+      openItemModal({
+        code,
+        name,
+        category,
+        expiryDate: formatDateInput(addDays(todayLocal(), days)),
+        qty,
+        price,
+      });
+      showToast(`QR scanned: ${name} auto-filled!`);
+      return;
+    }
+
+    const acct = getActiveAccount();
+    const existing = acct.items.find((i) => i.code && i.code === code);
+    if (existing) {
+      openItemModal(existing);
+      showToast(`"${existing.name}" is already in your active list.`);
+      return;
+    }
+
+    const catalogHit = barcodeCatalog[code];
+    if (catalogHit) {
+      openItemModal({
+        code,
+        name: catalogHit.name,
+        category: catalogHit.category,
+        expiryDate: formatDateInput(addDays(todayLocal(), catalogHit.days || 30)),
+        qty: 1,
+        price: catalogHit.price ?? '',
+      });
+      showToast(`Barcode matched: ${catalogHit.name}`);
+      return;
+    }
+
+    openItemModal({ code, name: '', expiryDate: formatDateInput(addDays(todayLocal(), 7)) });
+    showToast('Code scanned! Enter item name and expiry date.');
+  }
+
+  async function startCamera() {
+    const statusEl = $('scanStatus');
+    const videoEl = $('cameraVideo');
+    const placeholder = $('scannerPlaceholder');
+
+    if (window.Html5Qrcode) {
+      try {
+        placeholder.classList.add('hidden');
+        videoEl.classList.add('hidden');
+        $('btnStartCamera').classList.add('hidden');
+        $('btnStopCamera').classList.remove('hidden');
+        statusEl.textContent = 'Starting camera... Point it at a QR code or barcode.';
+
+        html5Scanner = new window.Html5Qrcode('qrReader');
+        await html5Scanner.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 230, height: 160 } },
+          (decodedText) => handleDecodedPayload(decodedText),
+          () => {}
+        );
+        return;
+      } catch (err) {
+        statusEl.textContent = `Camera error: ${err?.message || err}. Try uploading an image or using a demo preset.`;
+      }
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      statusEl.textContent = 'Camera access requires HTTPS or localhost. Try image upload, manual code, or demo presets.';
+      return;
+    }
+
+    try {
+      cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      videoEl.srcObject = cameraStream;
+      await videoEl.play();
+      placeholder.classList.add('hidden');
+      videoEl.classList.remove('hidden');
+      $('btnStartCamera').classList.add('hidden');
+      $('btnStopCamera').classList.remove('hidden');
+
+      if ('BarcodeDetector' in window) {
+        const detector = new window.BarcodeDetector({
+          formats: ['qr_code', 'ean_13', 'ean_8', 'upc_a', 'code_128'],
+        });
+        statusEl.textContent = 'Scanning active... Hold QR or barcode steady.';
+        const tick = async () => {
+          if (!cameraStream) return;
+          try {
+            const codes = await detector.detect(videoEl);
+            if (codes.length > 0 && codes[0].rawValue) {
+              handleDecodedPayload(codes[0].rawValue);
+              return;
+            }
+          } catch {
+            // ignore transient frame errors
+          }
+          scanFrameId = requestAnimationFrame(tick);
+        };
+        scanFrameId = requestAnimationFrame(tick);
+      } else {
+        statusEl.textContent = 'Camera is open, but native BarcodeDetector is unavailable in this browser. Use image upload or manual/demo entry.';
+      }
+    } catch (err) {
+      statusEl.textContent = `Camera permission denied: ${err.message}`;
+    }
+  }
+
+  async function stopCamera() {
+    if (scanFrameId) {
+      cancelAnimationFrame(scanFrameId);
+      scanFrameId = null;
+    }
+    if (html5Scanner) {
+      try {
+        await html5Scanner.stop();
+        html5Scanner.clear();
+      } catch {
+        // ignore
+      }
+      html5Scanner = null;
+    }
+    if (cameraStream) {
+      cameraStream.getTracks().forEach((t) => t.stop());
+      cameraStream = null;
+    }
+    $('cameraVideo').classList.add('hidden');
+    $('scannerPlaceholder').classList.remove('hidden');
+    $('btnStartCamera').classList.remove('hidden');
+    $('btnStopCamera').classList.add('hidden');
+  }
+
+  async function scanUploadedImage(file) {
+    if (!file) return;
+    const statusEl = $('scanStatus');
+    if (window.Html5Qrcode) {
+      try {
+        const tempId = 'qrImageTemp';
+        let tempDiv = $(tempId);
+        if (!tempDiv) {
+          tempDiv = document.createElement('div');
+          tempDiv.id = tempId;
+          tempDiv.className = 'hidden';
+          document.body.appendChild(tempDiv);
+        }
+        const scanner = new window.Html5Qrcode(tempId);
+        const decoded = await scanner.scanFile(file, true);
+        scanner.clear();
+        handleDecodedPayload(decoded);
+        return;
+      } catch {
+        statusEl.textContent = 'No readable QR/barcode found in that image. Please try a clearer photo.';
+      }
+    }
+    if ('BarcodeDetector' in window) {
+      try {
+        const bitmap = await createImageBitmap(file);
+        const detector = new window.BarcodeDetector();
+        const res = await detector.detect(bitmap);
+        if (res.length > 0) {
+          handleDecodedPayload(res[0].rawValue);
+          return;
+        }
+      } catch {
+        // fall through
+      }
+    }
+    statusEl.textContent = 'Offline image decoding is not supported by this browser. Use manual code or demo presets.';
+  }
+
+  // ---------- Automatic Notifications Engine ----------
+  async function fireSystemNotification(title, body) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') {
+      return false;
+    }
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        if (reg && reg.showNotification) {
+          await reg.showNotification(title, {
+            body,
+            icon: './icon.svg',
+            badge: './icon.svg',
+            tag: 'shelfguard-expiry-alert',
+            renotify: true,
+          });
+          return true;
+        }
+      }
+      new Notification(title, { body, icon: './icon.svg' });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function runAutoExpiryEngine() {
+    const acct = getActiveAccount();
+    if (!acct || acct.notificationsEnabled === false) return;
+
+    const urgent = acct.items
+      .map((item) => ({ item, st: getItemStatus(item) }))
+      .filter(({ st }) => st.key === 'expired' || st.key === 'soon')
+      .sort((a, b) => a.st.left - b.st.left);
+
+    if (urgent.length === 0) return;
+
+    const now = new Date();
+    const todayKey = formatDateInput(now);
+    const currentHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const signature = `${todayKey}|${urgent.map((u) => `${u.item.id}:${u.st.left}`).join(',')}`;
+
+    if (acct.lastAlertSignature === signature) return;
+    if (acct.lastAlertDate !== todayKey && currentHHMM < (acct.alertTime || '09:00')) {
+      return;
+    }
+
+    const summary = urgent
+      .slice(0, 4)
+      .map(({ item, st }) => `• ${item.name} (${st.label})`)
+      .join('\n');
+
+    const pushed = await fireSystemNotification(
+      `ShelfGuard Alert (${acct.accountName}): ${urgent.length} item(s)`,
+      summary
+    );
+
+    const channels = [];
+    if (pushed) channels.push('browser-push');
+
+    try {
+      const res = await fetch('/api/alerts/sweep', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: acct.id }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const match = (data.triggered || []).find((t) => t.userId === acct.id);
+        if (match && Array.isArray(match.channels)) {
+          match.channels.forEach((c) => {
+            if (!channels.includes(c)) channels.push(c);
+          });
+        }
+      }
+    } catch {
+      // Static mode still logs browser auto-alert locally
+    }
+
+    acct.lastAlertDate = todayKey;
+    acct.lastAlertSignature = signature;
+    acct.alertLogs = [
+      {
+        id: `log_${Date.now()}`,
+        sentAt: now.toISOString(),
+        itemCount: urgent.length,
+        summary: urgent.slice(0, 3).map((u) => `${u.item.name} (${u.st.label})`).join(', '),
+        channels: channels.length ? channels : ['in-app-banner'],
+        whatsappAutoSent: channels.includes('whatsapp-cloud'),
+      },
+      ...(acct.alertLogs || []),
+    ].slice(0, 30);
+
+    saveStore(false);
+  }
+
+  function openAlertsCenter() {
+    const acct = getActiveAccount();
+    if (!acct) return;
+
+    const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+    $('engineBrowserStatus').textContent =
+      perm === 'granted'
+        ? '🟢 Active (Fires automatically)'
+        : perm === 'denied'
+          ? '🔴 Blocked in browser settings'
+          : '🟡 Permission needed once';
+    $('btnModalAllowPush').classList.toggle('hidden', perm === 'granted' || perm === 'unsupported');
+
+    $('engineWhatsappStatus').textContent = serverHealth.whatsappCloudConfigured
+      ? `🟢 Auto-Send Active (+${acct.whatsappNumber})`
+      : serverHealth.online
+        ? '🟡 Local Mode (Add WHATSAPP_TOKEN in .env for background WhatsApp)'
+        : '🟡 Static Mode (Browser auto-notifications active)';
+
+    $('engineScheduleTime').textContent = `${acct.alertTime || '09:00'} daily (+ immediate on urgent scan)`;
+
+    const logsEl = $('alertLogsList');
+    logsEl.innerHTML = '';
+    const logs = acct.alertLogs || [];
+    if (logs.length === 0) {
+      logsEl.innerHTML =
+        '<div class="alert-log-item"><small>No automatic alerts fired yet. When an item enters your reminder window, alerts trigger automatically.</small></div>';
+    } else {
+      for (const log of logs) {
+        const div = document.createElement('div');
+        div.className = 'alert-log-item';
+        div.innerHTML = `
+          <strong>${log.itemCount} item(s): ${escapeHtml(log.summary)}</strong>
+          <small>${new Date(log.sentAt).toLocaleString('en-IN')} • Channels: ${escapeHtml((log.channels || []).join(', '))}</small>
+        `;
+        logsEl.appendChild(div);
+      }
+    }
+    openModal('alertsModal');
+  }
+
+  function buildWhatsAppUrl(text) {
+    const acct = getActiveAccount();
+    const phone = normalizeWhatsapp(acct?.whatsappNumber);
+    const encoded = encodeURIComponent(text);
+    return phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  }
+
+  function shareAllUrgentWhatsApp() {
+    const acct = getActiveAccount();
+    const urgent = acct.items
+      .map((item) => ({ item, st: getItemStatus(item) }))
+      .filter(({ st }) => st.key === 'expired' || st.key === 'soon');
+    if (urgent.length === 0) {
+      showToast('No urgent expiring items to share.');
+      return;
+    }
+    const lines = urgent.map(({ item, st }) => `- *${item.name}* (${st.label}, Exp: ${formatReadableDate(item.expiryDate)})`);
+    const header = isShopAccount()
+      ? `🏪 *${acct.accountName} — Stock Expiry Alert*\nItems to prioritize or discount:\n`
+      : `🏠 *${acct.accountName} — Expiry Reminder*\nItems expiring soon:\n`;
+    window.open(buildWhatsAppUrl(`${header}${lines.join('\n')}`), '_blank', 'noopener');
+  }
+
+  function shareSingleWhatsApp(item, st) {
+    const acct = getActiveAccount();
+    let msg;
+    if (isShopAccount() && st.key === 'soon') {
+      const priceLine = item.price
+        ? ` Now only ₹${Math.round(Number(item.price) * 0.8)} (MRP ₹${item.price}, 20% OFF)!`
+        : ' Flat 20% OFF today!';
+      msg = `🔥 *Special Clearance Offer — ${acct.accountName}*\n*${item.name}*:${priceLine} Valid until ${formatReadableDate(item.expiryDate)}.`;
+      window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+      return;
+    }
+    msg = `⚠️ *ShelfGuard Reminder (${acct.accountName})*: "${item.name}" (${st.label}, Exp: ${formatReadableDate(item.expiryDate)}). Mark finished in the app if already used.`;
+    window.open(buildWhatsAppUrl(msg), '_blank', 'noopener');
+  }
+
+  // ---------- QR / Barcode Sticker Generator ----------
+  function renderStickerGraphic() {
+    const name = $('stkName').value.trim() || 'Item';
+    const cat = $('stkCategory').value.trim() || 'Groceries';
+    const days = Number($('stkDays').value || 30);
+    const price = $('stkPrice').value.trim();
+    const payload = `SG|${name}|${cat}|${days}|1|${price}`;
+
+    $('stkPreviewTitle').textContent = name;
+    $('stkPreviewMeta').textContent = `${cat} • +${days}d${price ? ` • ₹${price}` : ''}`;
+    $('stkPayloadText').textContent = payload;
+
+    const target = $('stkCodeGraphic');
+    target.innerHTML = '';
+
+    if (typeof window.qrcode === 'function') {
+      try {
+        const qr = window.qrcode(0, 'M');
+        qr.addData(payload);
+        qr.make();
+        target.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2 });
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
+
+    target.innerHTML = buildDeterministicCodeSvg(payload);
+  }
+
+  function buildDeterministicCodeSvg(text) {
+    let bars = '';
+    let x = 8;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      for (let b = 0; b < 4; b++) {
+        const w = ((code >> (b * 2)) & 3) + 1;
+        if (b % 2 === 0) {
+          bars += `<rect x="${x}" y="4" width="${w}" height="46" fill="#0f172a"/>`;
+        }
+        x += w + 1;
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.min(240, x + 8)}" height="54" viewBox="0 0 ${x + 8} 54">${bars}</svg>`;
+  }
+
+  function openStickerForItem(item) {
+    $('stkName').value = item.name;
+    $('stkCategory').value = item.category;
+    $('stkDays').value = Math.max(1, daysUntil(item.expiryDate));
+    $('stkPrice').value = item.price || '';
+    renderStickerGraphic();
+    openModal('stickerModal');
+  }
+
+  // ---------- Toast ----------
+  function showToast(msg, undoFn = null) {
+    clearTimeout(toastTimer);
+    $('toastMessage').textContent = msg;
+    const undoBtn = $('toastUndo');
+    lastUndoAction = undoFn;
+    undoBtn.classList.toggle('hidden', !undoFn);
+    $('toast').classList.remove('hidden');
+    toastTimer = setTimeout(() => {
+      $('toast').classList.add('hidden');
+      lastUndoAction = null;
+    }, 4500);
+  }
+
+  // ---------- Demo Data ----------
+  function seedDemoItemsForUser(user) {
+    const today = todayLocal();
+    const now = Date.now();
+    const uid = (n) => (crypto.randomUUID ? crypto.randomUUID() : `${now}_${n}`);
+
+    user.items =
+      user.type === 'shop'
+        ? [
+            {
+              id: uid(1),
+              createdAt: now - 1000,
+              code: 'SG|Fresh Milk 1L (Crate)|Dairy|2|12|54',
+              name: 'Fresh Milk 1L (Crate)',
+              category: 'Dairy',
+              expiryDate: formatDateInput(addDays(today, 2)),
+              qty: 12,
+              price: 54,
+              remindDays: 15,
+              batch: 'D-102',
+              rack: 'Chiller 1',
+              notes: 'Prioritize front display',
+            },
+            {
+              id: uid(2),
+              createdAt: now - 2000,
+              code: 'SG|Paracetamol 650mg Box|Medicines|10|5|34',
+              name: 'Paracetamol 650mg Box',
+              category: 'Medicines',
+              expiryDate: formatDateInput(addDays(today, 10)),
+              qty: 5,
+              price: 34,
+              remindDays: 15,
+              batch: 'M-88',
+              rack: 'Counter B',
+              notes: 'Near-expiry clearance eligible',
+            },
+            {
+              id: uid(3),
+              createdAt: now - 3000,
+              code: '8901058851595',
+              name: 'Instant Noodles Case',
+              category: 'Groceries',
+              expiryDate: formatDateInput(addDays(today, 60)),
+              qty: 20,
+              price: 14,
+              remindDays: 15,
+              batch: 'G-401',
+              rack: 'Aisle 2 - Shelf B',
+              notes: '',
+            },
+          ]
+        : [
+            {
+              id: uid(1),
+              createdAt: now - 1000,
+              code: 'SG|Fresh Milk 1L|Dairy|1|2|54',
+              name: 'Fresh Milk 1L',
+              category: 'Dairy',
+              expiryDate: formatDateInput(addDays(today, 1)),
+              qty: 2,
+              price: 54,
+              remindDays: 3,
+              batch: '',
+              rack: '',
+              notes: 'Top fridge shelf',
+            },
+            {
+              id: uid(2),
+              createdAt: now - 2000,
+              code: 'SG|Paracetamol 650mg Strip|Medicines|5|1|34',
+              name: 'Paracetamol 650mg Strip',
+              category: 'Medicines',
+              expiryDate: formatDateInput(addDays(today, 5)),
+              qty: 1,
+              price: 34,
+              remindDays: 7,
+              batch: '',
+              rack: '',
+              notes: 'First aid kit',
+            },
+            {
+              id: uid(3),
+              createdAt: now - 3000,
+              code: '8901058851595',
+              name: 'Instant Noodles (Pack of 4)',
+              category: 'Groceries',
+              expiryDate: formatDateInput(addDays(today, 45)),
+              qty: 4,
+              price: 56,
+              remindDays: 7,
+              batch: '',
+              rack: '',
+              notes: 'Pantry',
+            },
+            {
+              id: uid(4),
+              createdAt: now - 4000,
+              code: 'SG|Fresh Paneer 200g|Dairy|-1|1|95',
+              name: 'Fresh Paneer 200g',
+              category: 'Dairy',
+              expiryDate: formatDateInput(addDays(today, -1)),
+              qty: 1,
+              price: 95,
+              remindDays: 2,
+              batch: '',
+              rack: '',
+              notes: 'Check freshness before use',
+            },
+          ];
+  }
+
+  function loadDemoItems() {
+    const acct = getActiveAccount();
+    if (!acct) return;
+    seedDemoItemsForUser(acct);
+    saveStore();
+    render();
+    runAutoExpiryEngine();
+    showToast(`Loaded ${acct.items.length} demo items into ${acct.accountName}!`);
+  }
+
+  // ---------- Export / Import ----------
+  function downloadFile(filename, content, type) {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function exportCsv() {
+    const acct = getActiveAccount();
+    const header = ['Account', 'Name', 'Category', 'ExpiryDate', 'Status', 'Qty', 'UnitPriceINR', 'Code', 'Batch', 'Rack'];
+    const lines = [header.join(',')];
+    for (const item of acct.items) {
+      const st = getItemStatus(item);
+      const row = [
+        acct.accountName,
+        item.name,
+        item.category,
+        item.expiryDate,
+        st.label,
+        item.qty || 1,
+        item.price || 0,
+        item.code || '',
+        item.batch || '',
+        item.rack || '',
+      ].map((v) => `"${String(v).replace(/"/g, '""')}"`);
+      lines.push(row.join(','));
+    }
+    downloadFile(`shelfguard-${acct.type}-${formatDateInput(todayLocal())}.csv`, lines.join('\n'), 'text/csv');
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  async function requestPushPermission() {
+    if (!('Notification' in window)) {
+      showToast('This browser does not support desktop/mobile push notifications.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    render();
+    if (perm === 'granted') {
+      showToast('Auto-notifications enabled! Alerts will fire automatically.');
+      const acct = getActiveAccount();
+      if (acct) {
+        acct.lastAlertSignature = '';
+        runAutoExpiryEngine();
+      }
+      if (!$('alertsModal').classList.contains('hidden')) {
+        openAlertsCenter();
+      }
+    } else {
+      showToast('Notification permission denied in browser.');
+    }
+  }
+
+  // ---------- Event Wiring ----------
+  function bindEvents() {
+    $('tabSignup').addEventListener('click', () => showAuthTab('signup'));
+    $('tabLogin').addEventListener('click', () => showAuthTab('login'));
+    $('signupTypeHome').addEventListener('click', () => setSignupType('home'));
+    $('signupTypeShop').addEventListener('click', () => setSignupType('shop'));
+
+    $('signupForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = $('signupError');
+      const name = $('signupName').value.trim();
+      const phone = normalizeWhatsapp($('signupWhatsapp').value);
+      const pin = $('signupPin').value.trim();
+      const remindDays = Math.max(1, Number($('signupRemindDays').value || (signupType === 'shop' ? 15 : 3)));
+      const alertTime = $('signupAlertTime').value || '09:00';
+      const pushEnabled = $('signupPushCheck').checked;
+
+      if (!name) {
+        errEl.textContent = 'Please enter your name or shop name.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      if (!phone) {
+        errEl.textContent = 'Please enter a valid 10 to 15 digit WhatsApp number.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      if (pin.length < 4) {
+        errEl.textContent = 'PIN must be at least 4 characters.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      const duplicate = store.users.find((u) => u.whatsappNumber === phone && u.type === signupType);
+      if (duplicate) {
+        errEl.textContent = `A ${signupType === 'shop' ? 'Shop' : 'Home'} account already exists for +${phone}. Please log in instead.`;
+        errEl.classList.remove('hidden');
+        return;
+      }
+      errEl.classList.add('hidden');
+
+      const newUser = normalizeUser({
+        id: crypto.randomUUID ? `usr_${crypto.randomUUID()}` : `usr_${Date.now()}`,
+        type: signupType,
+        accountName: name,
+        whatsappNumber: phone,
+        pin,
+        defaultReminderDays: remindDays,
+        alertTime,
+        notificationsEnabled: pushEnabled,
+      });
+
+      if (pushEnabled && 'Notification' in window && Notification.permission === 'default') {
+        try {
+          await Notification.requestPermission();
+        } catch {
+          // ignore
+        }
+      }
+
+      store.users.push(newUser);
+      store.activeUserId = newUser.id;
+      activeFilter = 'all';
+      saveStore();
+      $('signupForm').reset();
+      setSignupType('home');
+      render();
+      showToast(`Welcome, ${newUser.accountName}! Auto-alerts set for ${alertTime}.`);
+    });
+
+    $('loginForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const errEl = $('loginError');
+      const phone = normalizeWhatsapp($('loginWhatsapp').value);
+      const pin = $('loginPin').value.trim();
+
+      let match = selectedLoginUserId
+        ? store.users.find((u) => u.id === selectedLoginUserId && u.whatsappNumber === phone && u.pin === pin)
+        : null;
+      if (!match) {
+        match = store.users.find((u) => u.whatsappNumber === phone && u.pin === pin);
+      }
+
+      if (!match) {
+        errEl.textContent = 'Invalid WhatsApp number or PIN. Please check and try again.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      errEl.classList.add('hidden');
+      selectedLoginUserId = null;
+      store.activeUserId = match.id;
+      activeFilter = 'all';
+      saveStore();
+      $('loginForm').reset();
+      render();
+      runAutoExpiryEngine();
+      showToast(`Welcome back, ${match.accountName}!`);
+    });
+
+    $('btnDemoHome').addEventListener('click', () => enterDemoAccount('home'));
+    $('btnDemoShop').addEventListener('click', () => enterDemoAccount('shop'));
+
+    $('btnLogout').addEventListener('click', () => {
+      store.activeUserId = null;
+      saveStore();
+      showAuthTab('login');
+      render();
+      showToast('Logged out.');
+    });
+
+    $('btnSwitchAccountModal').addEventListener('click', openAccountSwitcherModal);
+    $('btnModalAddAccount').addEventListener('click', () => {
+      closeModal('accountModal');
+      store.activeUserId = null;
+      saveStore();
+      showAuthTab('signup');
+      render();
+    });
+
+    $('btnHelp').addEventListener('click', () => openModal('helpModal'));
+    $('btnBell').addEventListener('click', openAlertsCenter);
+    $('btnOpenAlertCenter').addEventListener('click', openAlertsCenter);
+    $('btnEnableBrowserPush').addEventListener('click', requestPushPermission);
+    $('btnModalAllowPush').addEventListener('click', requestPushPermission);
+    $('btnBannerWhatsapp').addEventListener('click', shareAllUrgentWhatsApp);
+
+    $('btnOpenScanner').addEventListener('click', () => openModal('scannerModal'));
+    $('btnEmptyScan').addEventListener('click', () => openModal('scannerModal'));
+    $('btnOpenAdd').addEventListener('click', () => openItemModal());
+    $('btnLoadSamples').addEventListener('click', loadDemoItems);
+    $('btnBulkClearExpired').addEventListener('click', clearAllExpired);
+
+    $('btnOpenSticker').addEventListener('click', () => {
+      renderStickerGraphic();
+      openModal('stickerModal');
+    });
+
+    $('btnSettings').addEventListener('click', () => {
+      const acct = getActiveAccount();
+      $('setAccountNameLabel').textContent = isShopAccount() ? 'Shop / Business Name' : 'Home / Personal Name';
+      $('setAccountName').value = acct.accountName || '';
+      $('setDefaultRemind').value = acct.defaultReminderDays || (isShopAccount() ? 15 : 3);
+      $('setAlertTime').value = acct.alertTime || '09:00';
+      $('setWhatsapp').value = acct.whatsappNumber || '';
+      openModal('settingsModal');
+    });
+
+    document.querySelectorAll('[data-close]').forEach((btn) => {
+      btn.addEventListener('click', () => closeModal(btn.dataset.close));
+    });
+
+    document.querySelectorAll('.modal').forEach((modal) => {
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeModal(modal.id);
+      });
+    });
+
+    document.querySelectorAll('.tab-btn, .stat-card, .mnav-btn[data-filter]').forEach((el) => {
+      el.addEventListener('click', () => {
+        activeFilter = el.dataset.filter;
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+
+    $('mnavScan').addEventListener('click', () => openModal('scannerModal'));
+    $('mnavSticker').addEventListener('click', () => {
+      renderStickerGraphic();
+      openModal('stickerModal');
+    });
+    $('mnavSettings').addEventListener('click', () => $('btnSettings').click());
+
+    $('searchInput').addEventListener('input', (e) => {
+      searchQuery = e.target.value;
+      renderList();
+    });
+
+    $('sortSelect').addEventListener('change', (e) => {
+      sortBy = e.target.value;
+      renderList();
+    });
+
+    // Scanner Controls
+    $('btnStartCamera').addEventListener('click', startCamera);
+    $('btnStopCamera').addEventListener('click', stopCamera);
+    $('qrImageInput').addEventListener('change', (e) => scanUploadedImage(e.target.files[0]));
+    $('btnUseCode').addEventListener('click', () => handleDecodedPayload($('manualCodeInput').value));
+    document.querySelectorAll('[data-preset]').forEach((chip) => {
+      chip.addEventListener('click', () => handleDecodedPayload(chip.dataset.preset));
+    });
+
+    // Quick Date Chips
+    document.querySelectorAll('[data-days]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        $('fieldExpiry').value = formatDateInput(addDays(todayLocal(), Number(chip.dataset.days)));
+      });
+    });
+
+    // Save Item Form
+    $('itemForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const acct = getActiveAccount();
+      const id = $('fieldId').value.trim();
+      const existing = id ? acct.items.find((i) => i.id === id) : null;
+      const itemData = {
+        id: id || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
+        createdAt: existing?.createdAt || Date.now(),
+        code: $('fieldCode').value.trim(),
+        name: $('fieldName').value.trim(),
+        category: $('fieldCategory').value,
+        expiryDate: $('fieldExpiry').value,
+        qty: Math.max(1, Number($('fieldQty').value || 1)),
+        price: $('fieldPrice').value !== '' ? Number($('fieldPrice').value) : '',
+        remindDays: Number($('fieldRemindDays').value || acct.defaultReminderDays || 3),
+        batch: $('fieldBatch').value.trim(),
+        rack: $('fieldRack').value.trim(),
+        notes: $('fieldNotes').value.trim(),
+      };
+
+      if (itemData.code && !itemData.code.startsWith('SG|')) {
+        barcodeCatalog[itemData.code] = {
+          name: itemData.name,
+          category: itemData.category,
+          days: Math.max(1, daysUntil(itemData.expiryDate)),
+          price: itemData.price || '',
+        };
+        localStorage.setItem(CATALOG_KEY, JSON.stringify(barcodeCatalog));
+      }
+
+      if (id) {
+        const idx = acct.items.findIndex((i) => i.id === id);
+        if (idx !== -1) acct.items[idx] = itemData;
+      } else {
+        acct.items.unshift(itemData);
+      }
+
+      await saveStore();
+      closeModal('itemModal');
+      render();
+      runAutoExpiryEngine();
+      showToast(`"${itemData.name}" saved to ${acct.accountName}!`);
+    });
+
+    // Sticker Inputs
+    ['stkName', 'stkCategory', 'stkDays', 'stkPrice'].forEach((id) => {
+      $(id).addEventListener('input', renderStickerGraphic);
+    });
+    $('btnCopyStickerCode').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText($('stkPayloadText').textContent);
+        showToast('QR payload copied!');
+      } catch {
+        showToast('Copy failed — please select and copy the payload text manually.');
+      }
+    });
+    $('btnPrintSticker').addEventListener('click', () => window.print());
+
+    // Settings
+    $('settingsForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const phone = normalizeWhatsapp($('setWhatsapp').value);
+      if (!phone) {
+        showToast('Please enter a valid 10 to 15 digit WhatsApp number.');
+        $('setWhatsapp').focus();
+        return;
+      }
+      const acct = getActiveAccount();
+      acct.accountName = $('setAccountName').value.trim() || (isShopAccount() ? 'Shop Account' : 'Home Account');
+      acct.defaultReminderDays = Math.max(1, Number($('setDefaultRemind').value || (isShopAccount() ? 15 : 3)));
+      acct.alertTime = $('setAlertTime').value || '09:00';
+      acct.whatsappNumber = phone;
+      saveStore();
+      closeModal('settingsModal');
+      render();
+      showToast(`${acct.accountName} settings saved!`);
+    });
+
+    $('btnExportCsv').addEventListener('click', exportCsv);
+    $('btnExportJson').addEventListener('click', () => {
+      downloadFile(`shelfguard-backup-${formatDateInput(todayLocal())}.json`, JSON.stringify(store, null, 2), 'application/json');
+    });
+    $('importJsonInput').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result));
+          if (parsed && Array.isArray(parsed.users)) {
+            store = normalizeStore(parsed);
+            saveStore();
+            closeModal('settingsModal');
+            render();
+            showToast('Backup restored!');
+          } else {
+            showToast('Invalid ShelfGuard backup file.');
+          }
+        } catch {
+          showToast('Invalid JSON backup file.');
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    $('btnClearAccount').addEventListener('click', () => {
+      const acct = getActiveAccount();
+      if (!confirm(`Clear all items and history in ${acct.accountName}?`)) return;
+      acct.items = [];
+      acct.history = [];
+      saveStore();
+      closeModal('settingsModal');
+      render();
+      showToast(`${acct.accountName} cleared.`);
+    });
+
+    $('toastUndo').addEventListener('click', () => {
+      if (lastUndoAction) {
+        lastUndoAction();
+        lastUndoAction = null;
+        $('toast').classList.add('hidden');
+      }
+    });
+  }
+
+  // ---------- Init ----------
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  bindEvents();
+  setSignupType('home');
+  render();
+  fetchServerStatusAndHydrate().then(() => runAutoExpiryEngine());
+  setInterval(() => runAutoExpiryEngine(), 60 * 1000);
+})();

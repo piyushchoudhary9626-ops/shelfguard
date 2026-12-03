@@ -1,0 +1,314 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const PORT = process.env.PORT || 3000;
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const DATA_DIR = path.join(__dirname, 'data');
+const STORE_FILE = path.join(DATA_DIR, 'store.json');
+
+const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN || '';
+const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID || '';
+const ALERT_WEBHOOK_URL = process.env.ALERT_WEBHOOK_URL || '';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+function createDefaultStore() {
+  return {
+    activeUserId: null,
+    users: [],
+  };
+}
+
+function ensureStore() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(STORE_FILE)) {
+    fs.writeFileSync(STORE_FILE, JSON.stringify(createDefaultStore(), null, 2), 'utf8');
+  }
+}
+
+function normalizeUser(u) {
+  const type = u?.type === 'shop' ? 'shop' : 'home';
+  return {
+    id: String(u?.id || `usr_${Date.now()}`),
+    type,
+    accountName: String(u?.accountName || (type === 'shop' ? 'My Shop' : 'My Home')),
+    whatsappNumber: String(u?.whatsappNumber || ''),
+    pin: String(u?.pin || ''),
+    defaultReminderDays: Number(u?.defaultReminderDays || (type === 'shop' ? 15 : 3)),
+    alertTime: /^\d{2}:\d{2}$/.test(String(u?.alertTime || '')) ? u.alertTime : '09:00',
+    notificationsEnabled: u?.notificationsEnabled !== false,
+    lastAlertDate: String(u?.lastAlertDate || ''),
+    alertLogs: Array.isArray(u?.alertLogs) ? u.alertLogs.slice(0, 30) : [],
+    createdAt: String(u?.createdAt || new Date().toISOString()),
+    items: Array.isArray(u?.items) ? u.items : [],
+    history: Array.isArray(u?.history) ? u.history : [],
+  };
+}
+
+function normalizeStore(raw) {
+  if (!raw || typeof raw !== 'object') return createDefaultStore();
+  const users = Array.isArray(raw.users) ? raw.users.map(normalizeUser) : [];
+  const activeExists = users.some((u) => u.id === raw.activeUserId);
+  return {
+    activeUserId: activeExists ? raw.activeUserId : null,
+    users,
+  };
+}
+
+function readStore() {
+  ensureStore();
+  try {
+    return normalizeStore(JSON.parse(fs.readFileSync(STORE_FILE, 'utf8')));
+  } catch {
+    return createDefaultStore();
+  }
+}
+
+function writeStore(data) {
+  ensureStore();
+  const clean = normalizeStore(data);
+  fs.writeFileSync(STORE_FILE, JSON.stringify(clean, null, 2), 'utf8');
+  return clean;
+}
+
+// ---------- Date & Expiry Helpers ----------
+function localDateKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function daysUntil(expiryStr) {
+  if (!expiryStr || !/^\d{4}-\d{2}-\d{2}$/.test(expiryStr)) return 9999;
+  const [y, m, d] = expiryStr.split('-').map(Number);
+  const exp = new Date(y, m - 1, d);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((exp.getTime() - today.getTime()) / 86400000);
+}
+
+function getUrgentItemsForUser(user) {
+  const defaultDays = Number(user.defaultReminderDays || (user.type === 'shop' ? 15 : 3));
+  return (user.items || [])
+    .map((item) => {
+      const left = daysUntil(item.expiryDate);
+      const threshold = Number(item.remindDays ?? defaultDays);
+      if (left < 0) return { item, left, status: `Expired ${Math.abs(left)}d ago` };
+      if (left === 0) return { item, left, status: 'Expires Today!' };
+      if (left <= threshold) return { item, left, status: `${left}d left` };
+      return null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.left - b.left);
+}
+
+// ---------- Automatic WhatsApp / Webhook Delivery ----------
+async function sendWhatsAppCloudMessage(toDigits, messageText) {
+  if (!WHATSAPP_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !toDigits) {
+    return { sent: false, channel: 'whatsapp-cloud', reason: 'WhatsApp Cloud API credentials not configured' };
+  }
+  const url = `https://graph.facebook.com/v21.0/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${WHATSAPP_TOKEN}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to: toDigits,
+      type: 'text',
+      text: { body: messageText },
+    }),
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    return { sent: false, channel: 'whatsapp-cloud', reason: errText };
+  }
+  return { sent: true, channel: 'whatsapp-cloud' };
+}
+
+async function sendWebhookAlert(payload) {
+  if (!ALERT_WEBHOOK_URL) return { sent: false };
+  try {
+    const res = await fetch(ALERT_WEBHOOK_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return { sent: res.ok, channel: 'webhook' };
+  } catch (err) {
+    return { sent: false, channel: 'webhook', reason: err.message };
+  }
+}
+
+async function runScheduledExpirySweep(forceUserId = null) {
+  const store = readStore();
+  const now = new Date();
+  const today = localDateKey(now);
+  const currentHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  let changed = false;
+  const triggered = [];
+
+  for (const user of store.users) {
+    if (!user.notificationsEnabled) continue;
+    if (forceUserId && user.id !== forceUserId) continue;
+
+    const alreadySentToday = user.lastAlertDate === today;
+    const dueByClock = currentHHMM >= (user.alertTime || '09:00');
+    if (!forceUserId && (alreadySentToday || !dueByClock)) continue;
+
+    const urgent = getUrgentItemsForUser(user);
+    if (urgent.length === 0) continue;
+
+    const lines = urgent.slice(0, 8).map((u) => `• ${u.item.name} (${u.status}, Exp: ${u.item.expiryDate})`);
+    const msg = `⚠️ ShelfGuard Auto-Alert (${user.accountName}):\n${lines.join('\n')}`;
+
+    const waResult = await sendWhatsAppCloudMessage(user.whatsappNumber, msg);
+    const webhookResult = await sendWebhookAlert({
+      userId: user.id,
+      accountName: user.accountName,
+      accountType: user.type,
+      whatsappNumber: user.whatsappNumber,
+      urgentCount: urgent.length,
+      message: msg,
+      items: urgent.map((u) => ({ name: u.item.name, expiryDate: u.item.expiryDate, status: u.status })),
+    });
+
+    const deliveryChannels = ['browser-push'];
+    if (waResult.sent) deliveryChannels.push('whatsapp-cloud');
+    if (webhookResult.sent) deliveryChannels.push('webhook');
+
+    user.lastAlertDate = today;
+    user.alertLogs = [
+      {
+        id: `log_${Date.now()}`,
+        sentAt: new Date().toISOString(),
+        itemCount: urgent.length,
+        summary: urgent.slice(0, 3).map((u) => `${u.item.name} (${u.status})`).join(', '),
+        channels: deliveryChannels,
+        whatsappAutoSent: waResult.sent,
+      },
+      ...(user.alertLogs || []),
+    ].slice(0, 30);
+
+    changed = true;
+    triggered.push({ userId: user.id, urgentCount: urgent.length, channels: deliveryChannels });
+  }
+
+  if (changed) {
+    writeStore(store);
+  }
+  return { checkedAt: now.toISOString(), triggered };
+}
+
+function sendJson(res, statusCode, payload) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 1e6) reject(new Error('Payload too large'));
+    });
+    req.on('end', () => {
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const pathname = url.pathname;
+
+  if (pathname === '/api/health' && req.method === 'GET') {
+    return sendJson(res, 200, {
+      ok: true,
+      service: 'ShelfGuard',
+      whatsappCloudConfigured: Boolean(WHATSAPP_TOKEN && WHATSAPP_PHONE_NUMBER_ID),
+      webhookConfigured: Boolean(ALERT_WEBHOOK_URL),
+      time: new Date().toISOString(),
+    });
+  }
+
+  if (pathname === '/api/store' && req.method === 'GET') {
+    return sendJson(res, 200, readStore());
+  }
+
+  if (pathname === '/api/store' && req.method === 'PUT') {
+    try {
+      const next = await readBody(req);
+      const saved = writeStore(next);
+      return sendJson(res, 200, { ok: true, store: saved });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (pathname === '/api/alerts/sweep' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const result = await runScheduledExpirySweep(body.userId || null);
+    return sendJson(res, 200, { ok: true, ...result });
+  }
+
+  let filePath = path.join(PUBLIC_DIR, pathname === '/' ? 'index.html' : pathname);
+  if (!filePath.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    return res.end('Forbidden');
+  }
+
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    filePath = path.join(PUBLIC_DIR, 'index.html');
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+  fs.createReadStream(filePath).pipe(res);
+});
+
+function getLanUrls(port) {
+  const urls = [];
+  const nets = os.networkInterfaces();
+  for (const iface of Object.values(nets)) {
+    for (const addr of iface || []) {
+      if (addr.family === 'IPv4' && !addr.internal) {
+        urls.push(`http://${addr.address}:${port}`);
+      }
+    }
+  }
+  return urls;
+}
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`ShelfGuard Desktop: http://localhost:${PORT}`);
+  const lanUrls = getLanUrls(PORT);
+  lanUrls.forEach((u) => console.log(`ShelfGuard Mobile (Same Wi-Fi): ${u}`));
+  runScheduledExpirySweep().catch(() => {});
+  setInterval(() => {
+    runScheduledExpirySweep().catch(() => {});
+  }, 60 * 1000);
+});

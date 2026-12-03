@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <title>ShelfGuard — Smart Expiry Reminder</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Full-Screen Auth View (Shown before entering app) -->
+  <section class="auth-screen" id="authView">
+    <div class="auth-layout">
+      <!-- Brand / Intro Panel -->
+      <div class="auth-hero">
+        <div class="auth-brand">
+          <img src="./icon.svg" alt="ShelfGuard" class="brand-logo" />
+          <div>
+            <h1 class="brand-title">ShelfGuard</h1>
+            <p class="brand-sub">Smart QR &amp; Barcode Expiry Tracker</p>
+          </div>
+        </div>
+        <h2 class="auth-headline">Never let groceries, medicines, or store stock expire silently.</h2>
+        <p class="auth-lead">
+          Create a dedicated <strong>Home Account</strong> or <strong>Shop Account</strong>, link your WhatsApp number for timely alerts, and scan any item in seconds.
+        </p>
+        <ul class="auth-features">
+          <li>📷 Instant QR &amp; Barcode scan entry</li>
+          <li>💬 WhatsApp &amp; browser expiry reminders</li>
+          <li>🏠 Separate Home &amp; 🏪 Shop inventories</li>
+          <li>✅ One-tap mark finished or sold to stop alerts</li>
+        </ul>
+      </div>
+
+      <!-- Sign Up / Login Card -->
+      <div class="auth-card">
+        <div class="auth-tabs" role="tablist">
+          <button type="button" class="auth-tab active" id="tabSignup">Create Account</button>
+          <button type="button" class="auth-tab" id="tabLogin">Log In</button>
+        </div>
+
+        <!-- Sign Up Panel -->
+        <form id="signupForm" class="auth-form">
+          <div class="form-group">
+            <label>Choose Account Type *</label>
+            <div class="type-picker">
+              <button type="button" class="type-card active" id="signupTypeHome" data-type="home">
+                <span class="type-emoji">🏠</span>
+                <strong>Home / Personal</strong>
+                <small>3-day default alert</small>
+              </button>
+              <button type="button" class="type-card" id="signupTypeShop" data-type="shop">
+                <span class="type-emoji">🏪</span>
+                <strong>Shop / Business</strong>
+                <small>15-day alert + batches</small>
+              </button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="signupName" id="signupNameLabel">Full Name / Home Name *</label>
+            <input type="text" id="signupName" required placeholder="e.g. Rahul Home Kitchen" />
+          </div>
+
+          <div class="form-group">
+            <label for="signupWhatsapp">WhatsApp Number (Required for Alerts) *</label>
+            <input type="tel" id="signupWhatsapp" required placeholder="10-digit mobile (e.g. 9876543210)" />
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="signupPin">Create 4-Digit PIN *</label>
+              <input type="password" id="signupPin" required minlength="4" maxlength="12" inputmode="numeric" placeholder="e.g. 1234" />
+            </div>
+            <div class="form-group">
+              <label for="signupRemindDays">Alert Lead Days</label>
+              <input type="number" id="signupRemindDays" min="1" max="180" value="3" required />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="signupAlertTime">Daily Auto-Alert Time</label>
+            <input type="time" id="signupAlertTime" value="09:00" required />
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="signupPushCheck" checked />
+            <span>Enable browser push notifications</span>
+          </label>
+
+          <p class="field-error hidden" id="signupError"></p>
+
+          <button type="submit" class="btn btn-primary btn-lg full-btn">🚀 Create Account &amp; Continue</button>
+        </form>
+
+        <!-- Login Panel -->
+        <form id="loginForm" class="auth-form hidden">
+          <div id="savedAccountsBox" class="saved-accounts hidden">
+            <label>Saved Accounts on This Device (Click to select)</label>
+            <div id="savedAccountsList" class="saved-accounts-list"></div>
+          </div>
+
+          <div class="form-group">
+            <label for="loginWhatsapp">WhatsApp Number *</label>
+            <input type="tel" id="loginWhatsapp" required placeholder="Registered WhatsApp number" />
+          </div>
+
+          <div class="form-group">
+            <label for="loginPin">PIN / Password *</label>
+            <input type="password" id="loginPin" required minlength="4" inputmode="numeric" placeholder="Enter your PIN" />
+          </div>
+
+          <p class="field-error hidden" id="loginError"></p>
+
+          <button type="submit" class="btn btn-primary btn-lg full-btn">🔓 Log In to ShelfGuard</button>
+        </form>
+
+        <div class="auth-divider"><span>or</span></div>
+        <div class="demo-auth-row">
+          <button type="button" class="btn btn-outline btn-sm" id="btnDemoHome">✨ Quick Demo: Home</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btnDemoShop">✨ Quick Demo: Shop</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main App Dashboard (Shown after Sign Up / Log In) -->
+  <div class="app-shell hidden" id="appShell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="./icon.svg" alt="ShelfGuard" class="brand-logo" />
+        <div>
+          <h1 class="brand-title">ShelfGuard</h1>
+          <p class="brand-sub" id="accountSubtitle">Home Account • Personal Inventory</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-sm btn-outline" id="btnSwitchAccountModal">👤 Switch / New Account</button>
+        <button type="button" class="icon-btn" id="btnHelp" title="How It Works">❓</button>
+        <button type="button" class="icon-btn" id="btnBell" title="Send Expiry Notification">
+          🔔 <span class="badge" id="alertCountBadge">0</span>
+        </button>
+        <button type="button" class="icon-btn" id="btnSettings" title="Account Settings &amp; Backup">⚙️</button>
+        <button type="button" class="btn btn-sm btn-danger-outline" id="btnLogout" title="Log Out">🚪 Log Out</button>
+      </div>
+    </header>
+
+    <!-- Active Account Strip -->
+    <section class="account-strip" id="accountStrip">
+      <div class="account-strip-info">
+        <span class="account-badge" id="activeAccountBadge">HOME ACCOUNT</span>
+        <span class="account-strip-text" id="activeAccountDesc">Tracking personal groceries, medicines &amp; kitchen items.</span>
+        <span class="wa-pill" id="activeWaPill">💬 WhatsApp: Not linked</span>
+      </div>
+    </section>
+
+    <!-- Urgent Reminder Banner -->
+    <section class="reminder-banner hidden" id="reminderBanner">
+      <div class="reminder-text">
+        <strong id="reminderHeadline">⚠️ Items expiring soon!</strong>
+        <p id="reminderDetail"></p>
+        <small class="auto-status-line" id="autoAlertStatusLine">🟢 Auto-alerts scheduled daily at 09:00</small>
+      </div>
+      <div class="reminder-actions">
+        <button type="button" class="btn btn-sm btn-warning hidden" id="btnEnableBrowserPush">🔔 Allow Auto-Notifications</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btnOpenAlertCenter">📋 Auto-Alert Log</button>
+        <button type="button" class="btn btn-sm btn-whatsapp" id="btnBannerWhatsapp">💬 Share List</button>
+      </div>
+    </section>
+
+    <!-- Summary Cards -->
+    <section class="stats-grid" aria-label="Inventory Summary">
+      <button type="button" class="stat-card stat-soon" data-filter="soon">
+        <div class="stat-head">
+          <span class="stat-label">Expiring Soon</span>
+          <span class="stat-icon">⏰</span>
+        </div>
+        <strong class="stat-value" id="statSoon">0</strong>
+        <span class="stat-hint" id="statSoonHint">Within 3 days</span>
+      </button>
+      <button type="button" class="stat-card stat-expired" data-filter="expired">
+        <div class="stat-head">
+          <span class="stat-label">Expired</span>
+          <span class="stat-icon">🚨</span>
+        </div>
+        <strong class="stat-value" id="statExpired">0</strong>
+        <span class="stat-hint">Needs attention</span>
+      </button>
+      <button type="button" class="stat-card stat-safe" data-filter="safe">
+        <div class="stat-head">
+          <span class="stat-label">Fresh / Safe</span>
+          <span class="stat-icon">🌿</span>
+        </div>
+        <strong class="stat-value" id="statSafe">0</strong>
+        <span class="stat-hint">Active items</span>
+      </button>
+      <button type="button" class="stat-card stat-saved" data-filter="history">
+        <div class="stat-head">
+          <span class="stat-label">Used / Saved</span>
+          <span class="stat-icon">💰</span>
+        </div>
+        <strong class="stat-value" id="statSaved">₹0</strong>
+        <span class="stat-hint" id="statSavedCount">0 items completed</span>
+      </button>
+    </section>
+
+    <!-- Primary Action Bar -->
+    <section class="action-bar">
+      <button type="button" class="btn btn-primary btn-lg" id="btnOpenScanner">
+        📷 Scan QR / Barcode
+      </button>
+      <button type="button" class="btn btn-secondary btn-lg" id="btnOpenAdd">
+        ➕ Add Item Manually
+      </button>
+      <button type="button" class="btn btn-outline" id="btnOpenSticker">
+        🏷️ Create QR Sticker
+      </button>
+    </section>
+
+    <!-- Search, Sort & Filter Tabs -->
+    <section class="toolbar">
+      <div class="toolbar-top">
+        <div class="search-box">
+          <span class="search-icon">🔍</span>
+          <input type="search" id="searchInput" placeholder="Search by item name, barcode, category, or batch..." />
+        </div>
+        <select id="sortSelect" class="sort-select" aria-label="Sort items">
+          <option value="expiry">Sort: Soonest Expiry</option>
+          <option value="newest">Sort: Recently Added</option>
+          <option value="value">Sort: Highest Value (₹)</option>
+          <option value="name">Sort: Name (A-Z)</option>
+        </select>
+      </div>
+      <div class="toolbar-bottom">
+        <div class="filter-tabs" role="tablist">
+          <button type="button" class="tab-btn active" data-filter="all">All</button>
+          <button type="button" class="tab-btn" data-filter="soon">Expiring Soon</button>
+          <button type="button" class="tab-btn" data-filter="expired">Expired</button>
+          <button type="button" class="tab-btn" data-filter="safe">Safe</button>
+          <button type="button" class="tab-btn" data-filter="history">History</button>
+        </div>
+        <button type="button" class="btn btn-sm btn-danger-outline hidden" id="btnBulkClearExpired">
+          🧹 Clear All Expired
+        </button>
+      </div>
+    </section>
+
+    <!-- Items Container -->
+    <main class="items-section">
+      <div id="itemsList" class="items-list"></div>
+      <div id="emptyState" class="empty-state hidden">
+        <div class="empty-emoji">📦</div>
+        <h3 id="emptyTitle">No items found</h3>
+        <p id="emptyDesc">Scan a QR/barcode or click "Add Item Manually" to create your first entry.</p>
+        <div class="empty-actions">
+          <button type="button" class="btn btn-primary" id="btnEmptyScan">📷 Scan QR / Barcode</button>
+          <button type="button" class="btn btn-outline" id="btnLoadSamples">✨ Load Demo Items</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Mobile App Bottom Navigation -->
+    <nav class="mobile-nav" id="mobileNav" aria-label="Mobile Navigation">
+      <button type="button" class="mnav-btn active" id="mnavAll" data-filter="all">
+        <span class="mnav-icon">📦</span>
+        <span>Items</span>
+      </button>
+      <button type="button" class="mnav-btn" id="mnavSoon" data-filter="soon">
+        <span class="mnav-icon">⏰</span>
+        <span>Expiring</span>
+      </button>
+      <button type="button" class="mnav-fab" id="mnavScan" aria-label="Scan QR or Barcode">
+        <span>📷</span>
+      </button>
+      <button type="button" class="mnav-btn" id="mnavSticker">
+        <span class="mnav-icon">🏷️</span>
+        <span>Stickers</span>
+      </button>
+      <button type="button" class="mnav-btn" id="mnavSettings">
+        <span class="mnav-icon">⚙️</span>
+        <span>Settings</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Account Switcher Modal -->
+  <div class="modal hidden" id="accountModal" role="dialog" aria-modal="true" aria-labelledby="accountModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="accountModalTitle">👤 Switch or Create Account</h2>
+        <button type="button" class="close-btn" data-close="accountModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-note">Switch between your registered Home and Shop accounts, or create a new one.</p>
+        <div id="modalAccountsList" class="account-cards"></div>
+        <div class="form-actions" style="margin-top: 14px;">
+          <button type="button" class="btn btn-outline" id="btnModalAddAccount">➕ Create New Account</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- How It Works Modal -->
+  <div class="modal hidden" id="helpModal" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="helpModalTitle">❓ How ShelfGuard Works</h2>
+        <button type="button" class="close-btn" data-close="helpModal">&times;</button>
+      </div>
+      <div class="modal-body help-body">
+        <div class="help-step">
+          <strong>1. Create a Home or Shop Account</strong>
+          <p>Sign up with your WhatsApp number and PIN. You can maintain separate Home and Shop accounts and switch anytime.</p>
+        </div>
+        <div class="help-step">
+          <strong>2. Scan QR / Barcode to Add Entries</strong>
+          <p>Use your camera, upload a QR photo, or scan a ShelfGuard sticker. Newly scanned product barcodes are remembered automatically.</p>
+        </div>
+        <div class="help-step">
+          <strong>3. WhatsApp &amp; Push Notifications</strong>
+          <p>ShelfGuard highlights expiring items and sends alerts to your registered WhatsApp number or browser notifications.</p>
+        </div>
+        <div class="help-step">
+          <strong>4. Remove Anytime When Finished</strong>
+          <p>Finished a packet early? Click <strong>Mark Finished / Sold</strong> or reduce quantity to zero to stop alerts and track ₹ value saved.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scanner Modal -->
+  <div class="modal hidden" id="scannerModal" role="dialog" aria-modal="true" aria-labelledby="scannerModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="scannerModalTitle">📷 Scan QR / Barcode</h2>
+        <button type="button" class="close-btn" data-close="scannerModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="scanner-box">
+          <div id="qrReader" class="qr-reader">
+            <video id="cameraVideo" playsinline muted class="hidden"></video>
+            <div id="scannerPlaceholder" class="scanner-placeholder">
+              <p>Click "Start Camera" below to scan a QR code or product barcode, or upload an image.</p>
+            </div>
+          </div>
+          <div class="scanner-controls">
+            <button type="button" class="btn btn-primary" id="btnStartCamera">🎥 Start Camera</button>
+            <button type="button" class="btn btn-outline hidden" id="btnStopCamera">⏹ Stop Camera</button>
+            <label class="btn btn-outline file-label">
+              🖼️ Upload QR Image
+              <input type="file" id="qrImageInput" accept="image/*" hidden />
+            </label>
+          </div>
+          <p class="scan-status" id="scanStatus">Ready to scan a QR code or product barcode.</p>
+        </div>
+
+        <div class="manual-code-row">
+          <input type="text" id="manualCodeInput" placeholder="Paste barcode or QR payload (e.g. 8901262010023)" />
+          <button type="button" class="btn btn-secondary" id="btnUseCode">Use Code</button>
+        </div>
+
+        <div class="demo-presets">
+          <p class="presets-title">⚡ Quick Demo Scans (Click to test auto-fill):</p>
+          <div class="preset-chips">
+            <button type="button" class="chip" data-preset="SG|Fresh Milk 1L|Dairy|2|2|54">🥛 Fresh Milk QR (2d)</button>
+            <button type="button" class="chip" data-preset="SG|Paracetamol 650mg Strip|Medicines|5|1|34">💊 Medicine Strip QR (5d)</button>
+            <button type="button" class="chip" data-preset="SG|Whole Wheat Bread|Bakery|1|1|45">🍞 Bread QR (1d)</button>
+            <button type="button" class="chip" data-preset="8901058851595">🍜 Instant Noodles Barcode</button>
+            <button type="button" class="chip" data-preset="8901725121112">🧂 Iodized Salt Barcode</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Item Modal -->
+  <div class="modal hidden" id="itemModal" role="dialog" aria-modal="true" aria-labelledby="itemModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="itemModalTitle">➕ Add New Item</h2>
+        <button type="button" class="close-btn" data-close="itemModal">&times;</button>
+      </div>
+      <form id="itemForm" class="modal-body form-grid">
+        <input type="hidden" id="fieldId" />
+
+        <div class="form-group full">
+          <label for="fieldCode">Scanned QR / Barcode (Optional)</label>
+          <input type="text" id="fieldCode" placeholder="Auto-filled on scan or enter custom code" />
+        </div>
+
+        <div class="form-group full">
+          <label for="fieldName">Item Name *</label>
+          <input type="text" id="fieldName" required placeholder="e.g., Fresh Milk, Cough Syrup, Olive Oil" />
+        </div>
+
+        <div class="form-group">
+          <label for="fieldCategory">Category</label>
+          <select id="fieldCategory">
+            <option value="Dairy">🥛 Dairy &amp; Milk</option>
+            <option value="Medicines">💊 Medicines</option>
+            <option value="Groceries">🛒 Groceries</option>
+            <option value="Bakery">🍞 Bakery &amp; Snacks</option>
+            <option value="Fruits & Veg">🥬 Fruits &amp; Vegetables</option>
+            <option value="Cosmetics">🧴 Cosmetics &amp; Care</option>
+            <option value="Beverages">🥤 Beverages</option>
+            <option value="Other">📦 Other</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="fieldExpiry">Expiry Date *</label>
+          <input type="date" id="fieldExpiry" required />
+        </div>
+
+        <div class="form-group full">
+          <span class="quick-date-label">Quick Shelf-Life Presets:</span>
+          <div class="quick-dates">
+            <button type="button" class="chip" data-days="1">Tomorrow (+1d)</button>
+            <button type="button" class="chip" data-days="3">+3 Days</button>
+            <button type="button" class="chip" data-days="7">+7 Days</button>
+            <button type="button" class="chip" data-days="30">+1 Month</button>
+            <button type="button" class="chip" data-days="180">+6 Months</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="fieldQty">Quantity / Units</label>
+          <input type="number" id="fieldQty" min="1" value="1" />
+        </div>
+
+        <div class="form-group">
+          <label for="fieldPrice">Unit Price (₹)</label>
+          <input type="number" id="fieldPrice" min="0" step="1" placeholder="e.g. 50" />
+        </div>
+
+        <div class="form-group">
+          <label for="fieldRemindDays">Remind Before (Days)</label>
+          <input type="number" id="fieldRemindDays" min="0" max="180" value="3" />
+        </div>
+
+        <div class="form-group shop-only hidden" id="shopBatchGroup">
+          <label for="fieldBatch">Batch Number (Shop)</label>
+          <input type="text" id="fieldBatch" placeholder="e.g. B-204" />
+        </div>
+
+        <div class="form-group full shop-only hidden" id="shopRackGroup">
+          <label for="fieldRack">Rack / Shelf Location (Shop)</label>
+          <input type="text" id="fieldRack" placeholder="e.g. Aisle 2 - Top Shelf" />
+        </div>
+
+        <div class="form-group full">
+          <label for="fieldNotes">Notes (Optional)</label>
+          <input type="text" id="fieldNotes" placeholder="e.g. Keep refrigerated / Top shelf" />
+        </div>
+
+        <div class="form-actions full">
+          <button type="button" class="btn btn-outline" data-close="itemModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">💾 Save Entry</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- QR / Label Generator Modal -->
+  <div class="modal hidden" id="stickerModal" role="dialog" aria-modal="true" aria-labelledby="stickerModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="stickerModalTitle">🏷️ QR / Barcode Sticker Maker</h2>
+        <button type="button" class="close-btn" data-close="stickerModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-note">Print and attach a scannable label to containers, medicine boxes, or shop shelves. Scanning it auto-fills item details in ShelfGuard.</p>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="stkName">Item Name</label>
+            <input type="text" id="stkName" value="Spice Jar / Stock" />
+          </div>
+          <div class="form-group">
+            <label for="stkCategory">Category</label>
+            <input type="text" id="stkCategory" value="Groceries" />
+          </div>
+          <div class="form-group">
+            <label for="stkDays">Shelf Life (Days)</label>
+            <input type="number" id="stkDays" value="30" min="1" />
+          </div>
+          <div class="form-group">
+            <label for="stkPrice">Price (₹)</label>
+            <input type="number" id="stkPrice" value="120" min="0" />
+          </div>
+        </div>
+        <div class="sticker-preview" id="stickerPreview">
+          <div class="sticker-card" id="printableSticker">
+            <strong id="stkPreviewTitle">Spice Jar / Stock</strong>
+            <div id="stkCodeGraphic" class="stk-graphic"></div>
+            <small id="stkPreviewMeta">Category: Groceries • +30d • ₹120</small>
+            <code id="stkPayloadText" class="stk-payload"></code>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-outline" id="btnCopyStickerCode">📋 Copy Payload</button>
+          <button type="button" class="btn btn-primary" id="btnPrintSticker">🖨️ Print Sticker</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auto-Alert Center Modal -->
+  <div class="modal hidden" id="alertsModal" role="dialog" aria-modal="true" aria-labelledby="alertsModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="alertsModalTitle">🔔 Automatic Notification Center</h2>
+        <button type="button" class="close-btn" data-close="alertsModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="auto-engine-box">
+          <div class="engine-row">
+            <span>Browser / Phone Auto-Notifications:</span>
+            <strong id="engineBrowserStatus">Checking...</strong>
+          </div>
+          <div class="engine-row">
+            <span>WhatsApp Cloud Auto-Sender (Server):</span>
+            <strong id="engineWhatsappStatus">Checking...</strong>
+          </div>
+          <div class="engine-row">
+            <span>Daily Auto-Check Time:</span>
+            <strong id="engineScheduleTime">09:00</strong>
+          </div>
+        </div>
+        <div class="form-actions" style="justify-content: flex-start; margin: 10px 0 14px;">
+          <button type="button" class="btn btn-sm btn-primary hidden" id="btnModalAllowPush">🔔 Enable Browser Auto-Notifications</button>
+        </div>
+        <p class="presets-title">Recent Automatically Triggered Alerts:</p>
+        <div id="alertLogsList" class="alert-logs-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings & Export Modal -->
+  <div class="modal hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle">⚙️ Account Settings &amp; Backup</h2>
+        <button type="button" class="close-btn" data-close="settingsModal">&times;</button>
+      </div>
+      <form id="settingsForm" class="modal-body form-grid">
+        <div class="form-group full">
+          <label for="setAccountName" id="setAccountNameLabel">Account Display Name</label>
+          <input type="text" id="setAccountName" required placeholder="e.g. My Home Kitchen / Green Mart Store" />
+        </div>
+        <div class="form-group">
+          <label for="setDefaultRemind">Default Alert Lead Time (Days)</label>
+          <input type="number" id="setDefaultRemind" min="1" max="180" value="3" required />
+        </div>
+        <div class="form-group">
+          <label for="setAlertTime">Daily Auto-Alert Time</label>
+          <input type="time" id="setAlertTime" value="09:00" required />
+        </div>
+        <div class="form-group full">
+          <label for="setWhatsapp">WhatsApp Number (Required) *</label>
+          <input type="tel" id="setWhatsapp" required placeholder="91XXXXXXXXXX" />
+        </div>
+        <div class="form-group full backup-box">
+          <strong>📦 Export &amp; Backup (Active Account &amp; All Accounts)</strong>
+          <div class="backup-actions">
+            <button type="button" class="btn btn-outline btn-sm" id="btnExportCsv">⬇️ Export Account CSV</button>
+            <button type="button" class="btn btn-outline btn-sm" id="btnExportJson">⬇️ Full JSON Backup</button>
+            <label class="btn btn-outline btn-sm file-label">
+              ⬆️ Restore JSON
+              <input type="file" id="importJsonInput" accept="application/json" hidden />
+            </label>
+          </div>
+        </div>
+        <div class="form-actions full">
+          <button type="button" class="btn btn-danger-outline" id="btnClearAccount">Clear Account Items</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveSettings">💾 Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast with Undo -->
+  <div class="toast hidden" id="toast">
+    <span id="toastMessage">Saved!</span>
+    <button type="button" class="toast-undo hidden" id="toastUndo">Undo</button>
+  </div>
+
+  <!-- Optional CDN libraries for universal browser QR scanning & QR SVG generation (graceful fallback when offline) -->
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

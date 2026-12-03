@@ -1,0 +1,17 @@
+{
+  "name": "ShelfGuard - Smart Expiry Reminder",
+  "short_name": "ShelfGuard",
+  "description": "Scan QR codes or barcodes to track item expiry dates and get timely alerts for Home and Shop accounts.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f766e",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

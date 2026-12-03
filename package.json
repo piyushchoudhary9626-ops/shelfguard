@@ -1,0 +1,17 @@
+{
+  "name": "shelfguard-app",
+  "version": "1.0.0",
+  "description": "ShelfGuard - Smart QR/Barcode Expiry Reminder for Households & Shopkeepers",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [
+    "expiry-tracker",
+    "qr-scanner",
+    "inventory",
+    "pwa",
+    "kirana"
+  ],
+  "license": "MIT"
+}
