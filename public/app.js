@@ -41,6 +41,7 @@
   let searchQuery = '';
   let sortBy = 'expiry';
   let signupType = 'home';
+  let loginType = 'home';
   let selectedLoginUserId = null;
   let lastUndoAction = null;
   let toastTimer = null;
@@ -96,7 +97,7 @@
 
   // ---------- Phone Normalization & Validation ----------
   function normalizeWhatsapp(raw) {
-    const digits = String(raw || '').replace(/\D/g, '');
+    const digits = String(raw || '').replace(/\D/g, '').replace(/^0+/, '');
     if (digits.length === 10 && /^[6-9]/.test(digits)) {
       return `91${digits}`;
     }
@@ -234,6 +235,34 @@
     $('signupRemindDays').value = signupType === 'shop' ? '15' : '3';
   }
 
+  function setLoginType(type) {
+    loginType = type === 'shop' ? 'shop' : 'home';
+    $('loginTypeHome').classList.toggle('active', loginType === 'home');
+    $('loginTypeShop').classList.toggle('active', loginType === 'shop');
+  }
+
+  function deleteAccountById(userId) {
+    const target = store.users.find((u) => u.id === userId);
+    if (!target) return false;
+    const typeLabel = target.type === 'shop' ? 'Shop' : 'Home';
+    if (!confirm(`Permanently delete "${target.accountName}" (${typeLabel} Account, +${target.whatsappNumber}) and all its items?`)) {
+      return false;
+    }
+    store.users = store.users.filter((u) => u.id !== userId);
+    if (store.activeUserId === userId) {
+      store.activeUserId = null;
+    }
+    if (selectedLoginUserId === userId) {
+      selectedLoginUserId = null;
+    }
+    saveStore();
+    closeModal('settingsModal');
+    closeModal('accountModal');
+    render();
+    showToast(`Deleted account "${target.accountName}".`);
+    return true;
+  }
+
   function renderSavedLoginChips() {
     const box = $('savedAccountsBox');
     const list = $('savedAccountsList');
@@ -244,6 +273,9 @@
     }
     box.classList.remove('hidden');
     for (const user of store.users) {
+      const wrap = document.createElement('div');
+      wrap.className = 'saved-account-pill';
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'saved-account-chip';
@@ -251,11 +283,22 @@
       btn.textContent = `${icon} ${user.accountName} (+${user.whatsappNumber})`;
       btn.addEventListener('click', () => {
         selectedLoginUserId = user.id;
+        setLoginType(user.type);
         $('loginWhatsapp').value = user.whatsappNumber;
         $('loginPin').value = '';
         $('loginPin').focus();
       });
-      list.appendChild(btn);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'chip-delete-btn';
+      delBtn.title = `Delete ${user.accountName}`;
+      delBtn.textContent = '×';
+      delBtn.addEventListener('click', () => deleteAccountById(user.id));
+
+      wrap.appendChild(btn);
+      wrap.appendChild(delBtn);
+      list.appendChild(wrap);
     }
   }
 
@@ -263,6 +306,9 @@
     const list = $('modalAccountsList');
     list.innerHTML = '';
     for (const user of store.users) {
+      const row = document.createElement('div');
+      row.className = 'account-row-wrap';
+
       const card = document.createElement('button');
       card.type = 'button';
       card.className = `account-option-card${user.id === store.activeUserId ? ' selected' : ''}`;
@@ -289,7 +335,20 @@
         runAutoExpiryEngine();
         showToast(`Switched to ${user.accountName}`);
       });
-      list.appendChild(card);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'account-delete-btn';
+      delBtn.title = `Delete ${user.accountName}`;
+      delBtn.textContent = '🗑️';
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteAccountById(user.id);
+      });
+
+      row.appendChild(card);
+      row.appendChild(delBtn);
+      list.appendChild(row);
     }
     openModal('accountModal');
   }
@@ -1325,6 +1384,14 @@
     $('tabLogin').addEventListener('click', () => showAuthTab('login'));
     $('signupTypeHome').addEventListener('click', () => setSignupType('home'));
     $('signupTypeShop').addEventListener('click', () => setSignupType('shop'));
+    $('loginTypeHome').addEventListener('click', () => {
+      selectedLoginUserId = null;
+      setLoginType('home');
+    });
+    $('loginTypeShop').addEventListener('click', () => {
+      selectedLoginUserId = null;
+      setLoginType('shop');
+    });
 
     $('signupForm').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1351,9 +1418,9 @@
         errEl.classList.remove('hidden');
         return;
       }
-      const duplicate = store.users.find((u) => u.whatsappNumber === phone && u.type === signupType);
+      const duplicate = store.users.find((u) => normalizeWhatsapp(u.whatsappNumber) === phone && u.type === signupType);
       if (duplicate) {
-        errEl.textContent = `A ${signupType === 'shop' ? 'Shop' : 'Home'} account already exists for +${phone}. Please log in instead.`;
+        errEl.textContent = `A ${signupType === 'shop' ? 'Shop' : 'Home'} account already exists for +${phone}. You can only have 1 Home and 1 Shop account per number.`;
         errEl.classList.remove('hidden');
         return;
       }
@@ -1395,14 +1462,18 @@
       const pin = $('loginPin').value.trim();
 
       let match = selectedLoginUserId
-        ? store.users.find((u) => u.id === selectedLoginUserId && u.whatsappNumber === phone && u.pin === pin)
+        ? store.users.find(
+            (u) => u.id === selectedLoginUserId && normalizeWhatsapp(u.whatsappNumber) === phone && u.pin === pin
+          )
         : null;
       if (!match) {
-        match = store.users.find((u) => u.whatsappNumber === phone && u.pin === pin);
+        match = store.users.find(
+          (u) => normalizeWhatsapp(u.whatsappNumber) === phone && u.type === loginType && u.pin === pin
+        );
       }
 
       if (!match) {
-        errEl.textContent = 'Invalid WhatsApp number or PIN. Please check and try again.';
+        errEl.textContent = `Invalid WhatsApp number, PIN, or account type (${loginType === 'shop' ? 'Shop' : 'Home'}).`;
         errEl.classList.remove('hidden');
         return;
       }
@@ -1589,6 +1660,14 @@
         return;
       }
       const acct = getActiveAccount();
+      const duplicate = store.users.find(
+        (u) => u.id !== acct.id && normalizeWhatsapp(u.whatsappNumber) === phone && u.type === acct.type
+      );
+      if (duplicate) {
+        showToast(`Another ${acct.type === 'shop' ? 'Shop' : 'Home'} account already uses +${phone}.`);
+        $('setWhatsapp').focus();
+        return;
+      }
       acct.accountName = $('setAccountName').value.trim() || (isShopAccount() ? 'Shop Account' : 'Home Account');
       acct.defaultReminderDays = Math.max(1, Number($('setDefaultRemind').value || (isShopAccount() ? 15 : 3)));
       acct.alertTime = $('setAlertTime').value || '09:00';
@@ -1626,6 +1705,11 @@
       reader.readAsText(file);
     });
 
+    $('btnDeleteAccount').addEventListener('click', () => {
+      const acct = getActiveAccount();
+      if (acct) deleteAccountById(acct.id);
+    });
+
     $('btnClearAccount').addEventListener('click', () => {
       const acct = getActiveAccount();
       if (!confirm(`Clear all items and history in ${acct.accountName}?`)) return;
@@ -1653,6 +1737,7 @@
 
   bindEvents();
   setSignupType('home');
+  setLoginType('home');
   render();
   fetchServerStatusAndHydrate().then(() => runAutoExpiryEngine());
   setInterval(() => runAutoExpiryEngine(), 60 * 1000);

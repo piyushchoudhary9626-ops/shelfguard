@@ -106,6 +106,20 @@
           </div>
 
           <div class="form-group">
+            <label>Account Type</label>
+            <div class="type-picker">
+              <button type="button" class="type-card active" id="loginTypeHome" data-login-type="home">
+                <span class="type-emoji">🏠</span>
+                <strong>Home Account</strong>
+              </button>
+              <button type="button" class="type-card" id="loginTypeShop" data-login-type="shop">
+                <span class="type-emoji">🏪</span>
+                <strong>Shop Account</strong>
+              </button>
+            </div>
+          </div>
+
+          <div class="form-group">
             <label for="loginWhatsapp">WhatsApp Number *</label>
             <input type="tel" id="loginWhatsapp" required placeholder="Registered WhatsApp number" />
           </div>
@@ -579,7 +593,8 @@
           </div>
         </div>
         <div class="form-actions full">
-          <button type="button" class="btn btn-danger-outline" id="btnClearAccount">Clear Account Items</button>
+          <button type="button" class="btn btn-danger-outline" id="btnDeleteAccount">🗑️ Delete Account</button>
+          <button type="button" class="btn btn-outline" id="btnClearAccount">Clear Items</button>
           <button type="submit" class="btn btn-primary" id="btnSaveSettings">💾 Save Settings</button>
         </div>
       </form>
