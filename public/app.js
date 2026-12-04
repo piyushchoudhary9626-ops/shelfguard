@@ -3,7 +3,6 @@
 
   const STORAGE_KEY = 'shelfguard_app_v3';
   const CATALOG_KEY = 'shelfguard_barcode_catalog_v1';
-  const ADMIN_PIN_KEY = 'shelfguard_admin_pin_v1';
 
   const DEFAULT_CATALOG = {
     '8901058851595': { name: 'Instant Noodles Pack', category: 'Groceries', days: 180, price: 14 },
@@ -45,7 +44,6 @@
   let loginType = 'home';
   let selectedLoginUserId = null;
   let pendingDeleteUserId = null;
-  let adminMode = false;
   let lastUndoAction = null;
   let toastTimer = null;
   let cameraStream = null;
@@ -431,60 +429,7 @@
   }
 
   // ---------- Rendering ----------
-  function renderAdminDashboard() {
-    const users = store.users || [];
-    const homeCount = users.filter((u) => u.type === 'home').length;
-    const shopCount = users.filter((u) => u.type === 'shop').length;
-    const totalItems = users.reduce((sum, u) => sum + (u.items?.length || 0), 0);
-    const totalSaved = users.reduce(
-      (sum, u) =>
-        sum +
-        (u.history || [])
-          .filter((h) => h.outcome === 'used')
-          .reduce((s, h) => s + Number(h.price || 0) * Number(h.qty || 1), 0),
-      0
-    );
-    const totalAlerts = users.reduce((sum, u) => sum + (u.alertLogs?.length || 0), 0);
-
-    $('adminStatInstalls').textContent = String(Number(store.metrics?.installs || 0));
-    $('adminStatUsers').textContent = String(users.length);
-    $('adminUsersBreakdown').textContent = `${homeCount} Home • ${shopCount} Shop`;
-    $('adminStatItems').textContent = String(totalItems);
-    $('adminStatSaved').textContent = `₹${totalSaved} saved total`;
-    $('adminStatAlerts').textContent = String(totalAlerts);
-    $('adminServerBadge').textContent = serverHealth.online ? 'Server Connected' : 'Browser Storage';
-
-    const listEl = $('adminUsersList');
-    listEl.innerHTML = '';
-    if (users.length === 0) {
-      listEl.innerHTML = '<div class="admin-user-row"><small>No registered accounts yet.</small></div>';
-      return;
-    }
-
-    for (const u of users) {
-      const row = document.createElement('div');
-      row.className = 'admin-user-row';
-      const badge = u.type === 'shop' ? '🏪 Shop' : '🏠 Home';
-      row.innerHTML = `
-        <div>
-          <strong>${escapeHtml(u.accountName)} • ${badge}</strong>
-          <small>WhatsApp: +${escapeHtml(u.whatsappNumber)} • Alert: ${escapeHtml(u.alertTime || '09:00')} • Joined ${new Date(u.createdAt).toLocaleDateString('en-IN')}</small>
-        </div>
-        <span class="list-count-pill">${u.items.length} active • ${(u.alertLogs || []).length} alerts</span>
-      `;
-      listEl.appendChild(row);
-    }
-  }
-
   function render() {
-    $('adminView').classList.toggle('hidden', !adminMode);
-    if (adminMode) {
-      $('authView').classList.add('hidden');
-      $('appShell').classList.add('hidden');
-      renderAdminDashboard();
-      return;
-    }
-
     const acct = getActiveAccount();
     const isLoggedIn = Boolean(acct);
 
@@ -1951,49 +1896,6 @@
     $('btnSettingsLogout').addEventListener('click', () => {
       closeModal('settingsModal');
       $('btnLogout').click();
-    });
-
-    $('btnOpenAdminLogin').addEventListener('click', () => {
-      $('adminPasscodeInput').value = '';
-      $('adminLoginError').classList.add('hidden');
-      openModal('adminLoginModal');
-      setTimeout(() => $('adminPasscodeInput').focus(), 50);
-    });
-
-    $('adminLoginForm').addEventListener('submit', (e) => {
-      e.preventDefault();
-      const savedPin = localStorage.getItem(ADMIN_PIN_KEY) || '202699';
-      const entered = $('adminPasscodeInput').value.trim();
-      const errEl = $('adminLoginError');
-      if (!entered || entered !== savedPin) {
-        errEl.textContent = 'Invalid admin passcode.';
-        errEl.classList.remove('hidden');
-        return;
-      }
-      errEl.classList.add('hidden');
-      closeModal('adminLoginModal');
-      adminMode = true;
-      render();
-    });
-
-    $('btnAdminRefresh').addEventListener('click', async () => {
-      await fetchServerStatusAndHydrate();
-      renderAdminDashboard();
-      showToast('Admin metrics refreshed.');
-    });
-
-    $('btnAdminExit').addEventListener('click', () => {
-      adminMode = false;
-      render();
-    });
-
-    $('adminPinChangeForm').addEventListener('submit', (e) => {
-      e.preventDefault();
-      const nextPin = $('adminNewPasscode').value.trim();
-      if (nextPin.length < 4) return;
-      localStorage.setItem(ADMIN_PIN_KEY, nextPin);
-      $('adminNewPasscode').value = '';
-      showToast('Admin passcode updated!');
     });
 
     $('btnClearAccount').addEventListener('click', () => {

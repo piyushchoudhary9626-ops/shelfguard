@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>ShelfGuard Owner Admin Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Separate Admin Login Screen -->
+  <section class="auth-screen" id="adminAuthView">
+    <div class="auth-card" style="width: 100%; max-width: 420px;">
+      <div class="auth-brand" style="margin-bottom: 14px;">
+        <img src="./icon.svg" alt="ShelfGuard Admin" class="brand-logo" />
+        <div>
+          <h1 class="brand-title">ShelfGuard Admin</h1>
+          <p class="brand-sub">Private Owner Portal</p>
+        </div>
+      </div>
+      <p class="muted-note">Restricted owner portal. View registered users, app downloads/installs, tracked items, and notification metrics.</p>
+      <form id="adminLoginForm" class="auth-form">
+        <div class="form-group">
+          <label for="adminPasscodeInput">Admin Passcode *</label>
+          <input type="password" id="adminPasscodeInput" required inputmode="numeric" placeholder="Default: 202699" />
+          <p class="field-error hidden" id="adminLoginError"></p>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg full-btn">Unlock Admin Portal</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Separate Admin Analytics Dashboard -->
+  <main class="admin-shell hidden" id="adminDashboard">
+    <header class="topbar admin-topbar">
+      <div class="brand">
+        <img src="./icon.svg" alt="ShelfGuard Admin" class="brand-logo" />
+        <div>
+          <h1 class="brand-title">ShelfGuard Admin</h1>
+          <p class="brand-sub">Owner Analytics &amp; Operations</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-sm btn-outline" id="btnAdminRefresh">Refresh</button>
+        <a href="./" class="btn btn-sm btn-outline" style="text-decoration: none;">Open User App</a>
+        <button type="button" class="btn btn-sm btn-danger-outline" id="btnAdminLogout">Lock Portal</button>
+      </div>
+    </header>
+
+    <section class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-head"><span class="stat-label">App Installs / Downloads</span><span class="stat-icon">📲</span></div>
+        <strong class="stat-value" id="adminStatInstalls">0</strong>
+        <span class="stat-hint">PWA installs tracked</span>
+      </div>
+      <div class="stat-card">
+        <div class="stat-head"><span class="stat-label">Registered Accounts</span><span class="stat-icon">👥</span></div>
+        <strong class="stat-value" id="adminStatUsers">0</strong>
+        <span class="stat-hint" id="adminUsersBreakdown">0 Home • 0 Shop</span>
+      </div>
+      <div class="stat-card">
+        <div class="stat-head"><span class="stat-label">Total Active Items</span><span class="stat-icon">📦</span></div>
+        <strong class="stat-value" id="adminStatItems">0</strong>
+        <span class="stat-hint" id="adminStatSaved">₹0 saved total</span>
+      </div>
+      <div class="stat-card">
+        <div class="stat-head"><span class="stat-label">Alerts Fired</span><span class="stat-icon">🔔</span></div>
+        <strong class="stat-value" id="adminStatAlerts">0</strong>
+        <span class="stat-hint">Auto reminders logged</span>
+      </div>
+    </section>
+
+    <section class="admin-panel">
+      <div class="list-section-head">
+        <h2 class="list-section-title">Registered Home &amp; Shop Accounts</h2>
+        <span class="list-count-pill" id="adminServerBadge">Browser Storage</span>
+      </div>
+      <div id="adminUsersList" class="admin-users-list"></div>
+    </section>
+
+    <section class="admin-panel" style="margin-top: 14px;">
+      <h2 class="list-section-title" style="margin-bottom: 10px;">Admin Security</h2>
+      <form id="adminPinChangeForm" class="admin-pin-row">
+        <input type="password" id="adminNewPasscode" minlength="4" inputmode="numeric" placeholder="Set new admin passcode (min 4 digits)" required />
+        <button type="submit" class="btn btn-sm btn-primary">Update Passcode</button>
+      </form>
+    </section>
+  </main>
+
+  <div class="toast hidden" id="toast">
+    <span id="toastMessage">Updated</span>
+  </div>
+
+  <script src="./admin.js" defer></script>
+</body>
+</html>

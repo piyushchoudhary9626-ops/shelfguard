@@ -159,9 +159,6 @@
           <button type="button" class="btn btn-outline btn-sm" id="btnDemoHome">✨ Quick Demo: Home</button>
           <button type="button" class="btn btn-outline btn-sm" id="btnDemoShop">✨ Quick Demo: Shop</button>
         </div>
-        <div class="admin-entry-row">
-          <button type="button" class="link-btn admin-entry-link" id="btnOpenAdminLogin">🔒 Owner / Admin Console</button>
-        </div>
       </div>
     </div>
   </section>
@@ -629,86 +626,6 @@
       </form>
     </div>
   </div>
-
-  <!-- Admin Login Modal -->
-  <div class="modal hidden" id="adminLoginModal" role="dialog" aria-modal="true" aria-labelledby="adminLoginTitle">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h2 id="adminLoginTitle">🔒 Owner / Admin Login</h2>
-        <button type="button" class="close-btn" data-close="adminLoginModal">&times;</button>
-      </div>
-      <form id="adminLoginForm" class="modal-body form-grid">
-        <div class="form-group full">
-          <p class="muted-note">Restricted to the app owner. View registered accounts, app downloads, tracked stock, and alert analytics.</p>
-        </div>
-        <div class="form-group full">
-          <label for="adminPasscodeInput">Admin Passcode *</label>
-          <input type="password" id="adminPasscodeInput" required inputmode="numeric" placeholder="Default: 202699" />
-          <p class="field-error hidden" id="adminLoginError"></p>
-        </div>
-        <div class="form-actions full">
-          <button type="button" class="btn btn-outline" data-close="adminLoginModal">Cancel</button>
-          <button type="submit" class="btn btn-primary">Open Admin Dashboard</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- Admin-Only Analytics Dashboard -->
-  <section class="admin-shell hidden" id="adminView">
-    <header class="topbar admin-topbar">
-      <div class="brand">
-        <img src="./icon.svg" alt="ShelfGuard" class="brand-logo" />
-        <div>
-          <h1 class="brand-title">ShelfGuard Admin</h1>
-          <p class="brand-sub">Owner Analytics &amp; Operations</p>
-        </div>
-      </div>
-      <div class="topbar-actions">
-        <button type="button" class="btn btn-sm btn-outline" id="btnAdminRefresh">Refresh</button>
-        <button type="button" class="btn btn-sm btn-danger-outline" id="btnAdminExit">Exit Admin</button>
-      </div>
-    </header>
-
-    <section class="stats-grid">
-      <div class="stat-card">
-        <div class="stat-head"><span class="stat-label">App Installs / Downloads</span><span class="stat-icon">📲</span></div>
-        <strong class="stat-value" id="adminStatInstalls">0</strong>
-        <span class="stat-hint">PWA installs tracked</span>
-      </div>
-      <div class="stat-card">
-        <div class="stat-head"><span class="stat-label">Registered Accounts</span><span class="stat-icon">👥</span></div>
-        <strong class="stat-value" id="adminStatUsers">0</strong>
-        <span class="stat-hint" id="adminUsersBreakdown">0 Home • 0 Shop</span>
-      </div>
-      <div class="stat-card">
-        <div class="stat-head"><span class="stat-label">Total Active Items</span><span class="stat-icon">📦</span></div>
-        <strong class="stat-value" id="adminStatItems">0</strong>
-        <span class="stat-hint" id="adminStatSaved">₹0 saved total</span>
-      </div>
-      <div class="stat-card">
-        <div class="stat-head"><span class="stat-label">Alerts Fired</span><span class="stat-icon">🔔</span></div>
-        <strong class="stat-value" id="adminStatAlerts">0</strong>
-        <span class="stat-hint">Auto reminders logged</span>
-      </div>
-    </section>
-
-    <section class="admin-panel">
-      <div class="list-section-head">
-        <h2 class="list-section-title">Registered Home &amp; Shop Accounts</h2>
-        <span class="list-count-pill" id="adminServerBadge">Local Mode</span>
-      </div>
-      <div id="adminUsersList" class="admin-users-list"></div>
-    </section>
-
-    <section class="admin-panel" style="margin-top: 14px;">
-      <h2 class="list-section-title" style="margin-bottom: 10px;">Admin Security</h2>
-      <form id="adminPinChangeForm" class="admin-pin-row">
-        <input type="password" id="adminNewPasscode" minlength="4" inputmode="numeric" placeholder="Set new admin passcode (min 4 digits)" required />
-        <button type="submit" class="btn btn-sm btn-primary">Update Passcode</button>
-      </form>
-    </section>
-  </section>
 
   <!-- Delete Account PIN Verification Modal -->
   <div class="modal hidden" id="deleteAccountModal" role="dialog" aria-modal="true" aria-labelledby="deleteAccountTitle">

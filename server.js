@@ -308,7 +308,8 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true, ...result });
   }
 
-  let filePath = path.join(PUBLIC_DIR, pathname === '/' ? 'index.html' : pathname);
+  const mappedPath = pathname === '/' ? 'index.html' : pathname === '/admin' ? 'admin.html' : pathname;
+  let filePath = path.join(PUBLIC_DIR, mappedPath);
   if (!filePath.startsWith(PUBLIC_DIR)) {
     res.writeHead(403);
     return res.end('Forbidden');
