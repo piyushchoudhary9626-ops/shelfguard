@@ -11,6 +11,8 @@ const STORE_FILE = path.join(DATA_DIR, 'store.json');
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN || '';
 const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID || '';
 const ALERT_WEBHOOK_URL = process.env.ALERT_WEBHOOK_URL || '';
+const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -180,7 +182,107 @@ async function sendWebhookAlert(payload) {
   }
 }
 
+async function supabaseFetch(restPath, options = {}) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${restPath}`, {
+    ...options,
+    headers: {
+      apikey: SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`Supabase HTTP ${res.status}`);
+  }
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+
+async function runSupabaseExpirySweep(forceUserId = null) {
+  const now = new Date();
+  const today = localDateKey(now);
+  const currentHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const triggered = [];
+
+  const accounts = await supabaseFetch('sg_accounts?select=*');
+  const activeItems = await supabaseFetch('sg_items?status=eq.active&select=*');
+  const itemsByAcc = new Map();
+  for (const row of activeItems || []) {
+    if (!itemsByAcc.has(row.account_id)) itemsByAcc.set(row.account_id, []);
+    itemsByAcc.get(row.account_id).push({
+      id: row.id,
+      name: row.name,
+      expiryDate: row.expiry_date,
+      remindDays: row.remind_days,
+    });
+  }
+
+  for (const acc of accounts || []) {
+    if (!acc.notifications_enabled) continue;
+    if (forceUserId && acc.id !== forceUserId) continue;
+
+    const alreadySentToday = acc.last_alert_date === today;
+    const dueByClock = currentHHMM >= (acc.alert_time || '09:00');
+    if (!forceUserId && (alreadySentToday || !dueByClock)) continue;
+
+    const userShape = {
+      type: acc.account_type,
+      defaultReminderDays: acc.default_reminder_days,
+      items: itemsByAcc.get(acc.id) || [],
+    };
+    const urgent = getUrgentItemsForUser(userShape);
+    if (urgent.length === 0) continue;
+
+    const lines = urgent.slice(0, 8).map((u) => `• ${u.item.name} (${u.status}, Exp: ${u.item.expiryDate})`);
+    const prefix = acc.account_type === 'shop' ? '🏪 ShelfGuard Shop Stock Alert' : '🏠 ShelfGuard Home Reminder';
+    const msg = `${prefix} (${acc.account_name}):\n${lines.join('\n')}`;
+
+    const waResult = await sendWhatsAppCloudMessage(acc.whatsapp_number, msg);
+    const webhookResult = await sendWebhookAlert({
+      userId: acc.id,
+      accountName: acc.account_name,
+      accountType: acc.account_type,
+      whatsappNumber: acc.whatsapp_number,
+      urgentCount: urgent.length,
+      message: msg,
+    });
+
+    const deliveryChannels = ['browser-push'];
+    if (waResult.sent) deliveryChannels.push('whatsapp-cloud');
+    if (webhookResult.sent) deliveryChannels.push('webhook');
+
+    await supabaseFetch(`sg_accounts?id=eq.${acc.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ last_alert_date: today }),
+    });
+    await supabaseFetch('sg_alert_logs', {
+      method: 'POST',
+      body: JSON.stringify({
+        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        account_id: acc.id,
+        item_count: urgent.length,
+        summary: urgent.slice(0, 3).map((u) => `${u.item.name} (${u.status})`).join(', '),
+        channels: deliveryChannels,
+        whatsapp_auto_sent: waResult.sent,
+      }),
+    });
+
+    triggered.push({ userId: acc.id, urgentCount: urgent.length, channels: deliveryChannels });
+  }
+
+  return { checkedAt: now.toISOString(), source: 'supabase', triggered };
+}
+
 async function runScheduledExpirySweep(forceUserId = null) {
+  if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      return await runSupabaseExpirySweep(forceUserId);
+    } catch (err) {
+      console.error('Supabase sweep error:', err.message);
+    }
+  }
+
   const store = readStore();
   const now = new Date();
   const today = localDateKey(now);
@@ -245,6 +347,9 @@ function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   });
   res.end(JSON.stringify(payload));
 }
@@ -271,10 +376,20 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
 
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    });
+    return res.end();
+  }
+
   if (pathname === '/api/health' && req.method === 'GET') {
     return sendJson(res, 200, {
       ok: true,
       service: 'ShelfGuard',
+      supabaseConfigured: Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY),
       whatsappCloudConfigured: Boolean(WHATSAPP_TOKEN && WHATSAPP_PHONE_NUMBER_ID),
       webhookConfigured: Boolean(ALERT_WEBHOOK_URL),
       time: new Date().toISOString(),

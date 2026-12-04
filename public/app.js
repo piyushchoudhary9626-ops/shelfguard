@@ -185,11 +185,27 @@
     }
   }
 
+  function cloudEnabled() {
+    return Boolean(window.ShelfGuardCloud && window.ShelfGuardCloud.isConfigured());
+  }
+
+  function apiBase() {
+    return window.ShelfGuardCloud ? window.ShelfGuardCloud.getConfig().backendUrl : '';
+  }
+
   async function saveStore(syncRemote = true) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
     if (syncRemote) {
+      const acct = getActiveAccount();
+      if (cloudEnabled() && acct && acct.pin && !String(acct.id).startsWith('demo_')) {
+        try {
+          await window.ShelfGuardCloud.syncAccount(acct, acct.pin);
+        } catch {
+          // Offline fallback continues via localStorage
+        }
+      }
       try {
-        await fetch('/api/store', {
+        await fetch(`${apiBase()}/api/store`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(store),
@@ -202,7 +218,7 @@
 
   async function fetchServerStatusAndHydrate() {
     try {
-      const healthRes = await fetch('/api/health');
+      const healthRes = await fetch(`${apiBase()}/api/health`);
       if (healthRes.ok) {
         const h = await healthRes.json();
         serverHealth = {
@@ -216,7 +232,7 @@
     }
 
     try {
-      const res = await fetch('/api/store');
+      const res = await fetch(`${apiBase()}/api/store`);
       if (!res.ok) return;
       const remote = normalizeStore(await res.json());
       if (remote.users.length > 0 && store.users.length === 0) {
@@ -267,7 +283,14 @@
     $('deleteRecoveryError').classList.add('hidden');
   }
 
-  function executeDeleteAccount(target) {
+  async function executeDeleteAccount(target, auth = {}) {
+    if (cloudEnabled() && !String(target.id).startsWith('demo_')) {
+      const res = await window.ShelfGuardCloud.deleteAccount(target.id, auth);
+      if (!res.ok && res.error !== 'NOT_FOUND') {
+        showToast('Cloud delete verification failed.');
+        return;
+      }
+    }
     store.users = store.users.filter((u) => u.id !== target.id);
     if (store.activeUserId === target.id) {
       store.activeUserId = null;
@@ -1086,7 +1109,7 @@
     if (pushed) channels.push('browser-push');
 
     try {
-      const res = await fetch('/api/alerts/sweep', {
+      const res = await fetch(`${apiBase()}/api/alerts/sweep`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId: acct.id }),
@@ -1503,6 +1526,39 @@
       }
       errEl.classList.add('hidden');
 
+      if (cloudEnabled()) {
+        const cloudRes = await window.ShelfGuardCloud.signup({
+          type: signupType,
+          accountName: name,
+          whatsappNumber: phone,
+          pin,
+          defaultReminderDays: remindDays,
+          alertTime,
+          notificationsEnabled: pushEnabled,
+        });
+        if (!cloudRes.ok) {
+          errEl.textContent =
+            cloudRes.error === 'DUPLICATE_ACCOUNT'
+              ? `A ${signupType === 'shop' ? 'Shop' : 'Home'} account already exists for +${phone}. Please log in instead.`
+              : `Cloud signup error: ${cloudRes.error}`;
+          errEl.classList.remove('hidden');
+          return;
+        }
+        const cloudUser = normalizeUser({ ...cloudRes.user, pin });
+        store.users = store.users.filter(
+          (u) => !(normalizeWhatsapp(u.whatsappNumber) === phone && u.type === signupType)
+        );
+        store.users.push(cloudUser);
+        store.activeUserId = cloudUser.id;
+        activeFilter = 'all';
+        saveStore(false);
+        $('signupForm').reset();
+        setSignupType('home');
+        render();
+        showToast(`Welcome, ${cloudUser.accountName}! Cloud sync active.`);
+        return;
+      }
+
       const newUser = normalizeUser({
         id: crypto.randomUUID ? `usr_${crypto.randomUUID()}` : `usr_${Date.now()}`,
         type: signupType,
@@ -1532,11 +1588,35 @@
       showToast(`Welcome, ${newUser.accountName}! Auto-alerts set for ${alertTime}.`);
     });
 
-    $('loginForm').addEventListener('submit', (e) => {
+    $('loginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const errEl = $('loginError');
       const phone = normalizeWhatsapp($('loginWhatsapp').value);
       const pin = $('loginPin').value.trim();
+
+      if (cloudEnabled()) {
+        const cloudLogin = await window.ShelfGuardCloud.login({
+          type: loginType,
+          whatsappNumber: phone,
+          pin,
+        });
+        if (cloudLogin.ok && cloudLogin.user) {
+          errEl.classList.add('hidden');
+          const syncedUser = normalizeUser({ ...cloudLogin.user, pin });
+          const idx = store.users.findIndex((u) => u.id === syncedUser.id);
+          if (idx !== -1) store.users[idx] = syncedUser;
+          else store.users.push(syncedUser);
+          selectedLoginUserId = null;
+          store.activeUserId = syncedUser.id;
+          activeFilter = 'all';
+          saveStore(false);
+          $('loginForm').reset();
+          render();
+          runAutoExpiryEngine();
+          showToast(`Welcome back, ${syncedUser.accountName}!`);
+          return;
+        }
+      }
 
       let match = selectedLoginUserId
         ? store.users.find(
@@ -1581,25 +1661,15 @@
       $('loginError').classList.add('hidden');
     });
 
-    $('btnApplyLoginReset').addEventListener('click', () => {
+    $('btnApplyLoginReset').addEventListener('click', async () => {
       const errEl = $('loginError');
       const phone = normalizeWhatsapp($('loginWhatsapp').value);
-      const acctName = $('resetAccountName').value.trim().toLowerCase();
+      const acctName = $('resetAccountName').value.trim();
+      const acctNameLower = acctName.toLowerCase();
       const newPin = $('resetNewPin').value.trim();
 
       if (!phone) {
         errEl.textContent = 'Enter your registered WhatsApp number first.';
-        errEl.classList.remove('hidden');
-        return;
-      }
-      const target = store.users.find(
-        (u) =>
-          normalizeWhatsapp(u.whatsappNumber) === phone &&
-          u.type === loginType &&
-          u.accountName.trim().toLowerCase() === acctName
-      );
-      if (!target) {
-        errEl.textContent = 'Account name, type, and WhatsApp number do not match.';
         errEl.classList.remove('hidden');
         return;
       }
@@ -1608,15 +1678,41 @@
         errEl.classList.remove('hidden');
         return;
       }
+
+      if (cloudEnabled()) {
+        const cloudReset = await window.ShelfGuardCloud.resetPin({
+          type: loginType,
+          whatsappNumber: phone,
+          accountName: acctName,
+          newPin,
+        });
+        if (!cloudReset.ok) {
+          errEl.textContent = 'Account name, type, and WhatsApp number do not match.';
+          errEl.classList.remove('hidden');
+          return;
+        }
+      }
+
+      const target = store.users.find(
+        (u) =>
+          normalizeWhatsapp(u.whatsappNumber) === phone &&
+          u.type === loginType &&
+          u.accountName.trim().toLowerCase() === acctNameLower
+      );
+      if (!cloudEnabled() && !target) {
+        errEl.textContent = 'Account name, type, and WhatsApp number do not match.';
+        errEl.classList.remove('hidden');
+        return;
+      }
       errEl.classList.add('hidden');
-      target.pin = newPin;
-      saveStore();
+      if (target) target.pin = newPin;
+      saveStore(false);
       $('loginForgotPanel').classList.add('hidden');
       $('resetAccountName').value = '';
       $('resetNewPin').value = '';
       $('loginPin').value = '';
       $('loginPin').focus();
-      showToast(`PIN updated for "${target.accountName}"! You can log in now.`);
+      showToast(`PIN updated! You can log in now.`);
     });
 
     $('btnLogout').addEventListener('click', () => {
@@ -1866,7 +1962,7 @@
         return;
       }
       errEl.classList.add('hidden');
-      executeDeleteAccount(target);
+      executeDeleteAccount(target, { whatsappNumber: enteredPhone });
     });
 
     $('deleteAccountForm').addEventListener('submit', (e) => {
@@ -1885,7 +1981,7 @@
         return;
       }
       errEl.classList.add('hidden');
-      executeDeleteAccount(target);
+      executeDeleteAccount(target, { pin: enteredPin });
     });
 
     $('btnSettingsHelp').addEventListener('click', () => {
@@ -1937,8 +2033,15 @@
   window.addEventListener('appinstalled', async () => {
     store.metrics = { installs: Number(store.metrics?.installs || 0) + 1 };
     saveStore(false);
+    if (cloudEnabled()) {
+      try {
+        await window.ShelfGuardCloud.trackInstall();
+      } catch {
+        // ignore
+      }
+    }
     try {
-      await fetch('/api/metrics/install', { method: 'POST' });
+      await fetch(`${apiBase()}/api/metrics/install`, { method: 'POST' });
     } catch {
       // Static hosting tracks local install count
     }

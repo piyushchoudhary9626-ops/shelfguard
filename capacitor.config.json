@@ -1,0 +1,15 @@
+{
+  "appId": "in.shelfguard.app",
+  "appName": "ShelfGuard",
+  "webDir": "public",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_icon_config_sample",
+      "iconColor": "#0d9488"
+    }
+  }
+}
