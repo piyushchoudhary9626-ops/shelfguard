@@ -26,7 +26,15 @@ function createDefaultStore() {
   return {
     activeUserId: null,
     users: [],
+    metrics: { installs: 0 },
   };
+}
+
+function normalizeWhatsappDigits(raw) {
+  const digits = String(raw || '').replace(/\D/g, '').replace(/^0+/, '');
+  if (digits.length === 10 && /^[6-9]/.test(digits)) return `91${digits}`;
+  if (digits.length >= 10 && digits.length <= 15) return digits;
+  return String(raw || '').replace(/\D/g, '');
 }
 
 function ensureStore() {
@@ -44,12 +52,13 @@ function normalizeUser(u) {
     id: String(u?.id || `usr_${Date.now()}`),
     type,
     accountName: String(u?.accountName || (type === 'shop' ? 'My Shop' : 'My Home')),
-    whatsappNumber: String(u?.whatsappNumber || ''),
+    whatsappNumber: normalizeWhatsappDigits(u?.whatsappNumber || ''),
     pin: String(u?.pin || ''),
     defaultReminderDays: Number(u?.defaultReminderDays || (type === 'shop' ? 15 : 3)),
     alertTime: /^\d{2}:\d{2}$/.test(String(u?.alertTime || '')) ? u.alertTime : '09:00',
     notificationsEnabled: u?.notificationsEnabled !== false,
     lastAlertDate: String(u?.lastAlertDate || ''),
+    lastAlertSignature: String(u?.lastAlertSignature || ''),
     alertLogs: Array.isArray(u?.alertLogs) ? u.alertLogs.slice(0, 30) : [],
     createdAt: String(u?.createdAt || new Date().toISOString()),
     items: Array.isArray(u?.items) ? u.items : [],
@@ -57,13 +66,29 @@ function normalizeUser(u) {
   };
 }
 
+function deduplicateUsers(rawUsers) {
+  const map = new Map();
+  for (const raw of rawUsers) {
+    const u = normalizeUser(raw);
+    const key = `${u.whatsappNumber}|${u.type}`;
+    const existing = map.get(key);
+    if (!existing || u.items.length > existing.items.length) {
+      map.set(key, u);
+    }
+  }
+  return Array.from(map.values());
+}
+
 function normalizeStore(raw) {
   if (!raw || typeof raw !== 'object') return createDefaultStore();
-  const users = Array.isArray(raw.users) ? raw.users.map(normalizeUser) : [];
+  const users = Array.isArray(raw.users) ? deduplicateUsers(raw.users) : [];
   const activeExists = users.some((u) => u.id === raw.activeUserId);
   return {
     activeUserId: activeExists ? raw.activeUserId : null,
     users,
+    metrics: {
+      installs: Number(raw.metrics?.installs || 0),
+    },
   };
 }
 
@@ -175,7 +200,8 @@ async function runScheduledExpirySweep(forceUserId = null) {
     if (urgent.length === 0) continue;
 
     const lines = urgent.slice(0, 8).map((u) => `• ${u.item.name} (${u.status}, Exp: ${u.item.expiryDate})`);
-    const msg = `⚠️ ShelfGuard Auto-Alert (${user.accountName}):\n${lines.join('\n')}`;
+    const prefix = user.type === 'shop' ? '🏪 ShelfGuard Shop Stock Alert' : '🏠 ShelfGuard Home Reminder';
+    const msg = `${prefix} (${user.accountName}):\n${lines.join('\n')}`;
 
     const waResult = await sendWhatsAppCloudMessage(user.whatsappNumber, msg);
     const webhookResult = await sendWebhookAlert({
@@ -267,6 +293,13 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
+  }
+
+  if (pathname === '/api/metrics/install' && req.method === 'POST') {
+    const store = readStore();
+    store.metrics = { installs: Number(store.metrics?.installs || 0) + 1 };
+    writeStore(store);
+    return sendJson(res, 200, { ok: true, installs: store.metrics.installs });
   }
 
   if (pathname === '/api/alerts/sweep' && req.method === 'POST') {

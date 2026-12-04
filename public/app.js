@@ -3,6 +3,7 @@
 
   const STORAGE_KEY = 'shelfguard_app_v3';
   const CATALOG_KEY = 'shelfguard_barcode_catalog_v1';
+  const ADMIN_PIN_KEY = 'shelfguard_admin_pin_v1';
 
   const DEFAULT_CATALOG = {
     '8901058851595': { name: 'Instant Noodles Pack', category: 'Groceries', days: 180, price: 14 },
@@ -44,6 +45,7 @@
   let loginType = 'home';
   let selectedLoginUserId = null;
   let pendingDeleteUserId = null;
+  let adminMode = false;
   let lastUndoAction = null;
   let toastTimer = null;
   let cameraStream = null;
@@ -53,16 +55,18 @@
   const $ = (id) => document.getElementById(id);
 
   function createDefaultStore() {
-    return { activeUserId: null, users: [] };
+    return { activeUserId: null, users: [], metrics: { installs: 0 } };
   }
 
   function normalizeUser(u) {
     const type = u?.type === 'shop' ? 'shop' : 'home';
+    const rawWa = String(u?.whatsappNumber || '');
+    const cleanWa = normalizeWhatsapp(rawWa) || rawWa.replace(/\D/g, '');
     return {
       id: String(u?.id || `usr_${Date.now()}`),
       type,
       accountName: String(u?.accountName || (type === 'shop' ? 'My Shop' : 'My Home')),
-      whatsappNumber: String(u?.whatsappNumber || ''),
+      whatsappNumber: cleanWa,
       pin: String(u?.pin || ''),
       defaultReminderDays: Number(u?.defaultReminderDays || (type === 'shop' ? 15 : 3)),
       alertTime: /^\d{2}:\d{2}$/.test(String(u?.alertTime || '')) ? u.alertTime : '09:00',
@@ -76,13 +80,27 @@
     };
   }
 
+  function deduplicateUsers(rawUsers) {
+    const map = new Map();
+    for (const raw of rawUsers) {
+      const u = normalizeUser(raw);
+      const key = `${u.whatsappNumber}|${u.type}`;
+      const existing = map.get(key);
+      if (!existing || u.items.length > existing.items.length) {
+        map.set(key, u);
+      }
+    }
+    return Array.from(map.values());
+  }
+
   function normalizeStore(raw) {
     if (!raw || typeof raw !== 'object') return createDefaultStore();
-    const users = Array.isArray(raw.users) ? raw.users.map(normalizeUser) : [];
+    const users = Array.isArray(raw.users) ? deduplicateUsers(raw.users) : [];
     const activeExists = users.some((u) => u.id === raw.activeUserId);
     return {
       activeUserId: activeExists ? raw.activeUserId : null,
       users,
+      metrics: { installs: Number(raw.metrics?.installs || 0) },
     };
   }
 
@@ -413,7 +431,60 @@
   }
 
   // ---------- Rendering ----------
+  function renderAdminDashboard() {
+    const users = store.users || [];
+    const homeCount = users.filter((u) => u.type === 'home').length;
+    const shopCount = users.filter((u) => u.type === 'shop').length;
+    const totalItems = users.reduce((sum, u) => sum + (u.items?.length || 0), 0);
+    const totalSaved = users.reduce(
+      (sum, u) =>
+        sum +
+        (u.history || [])
+          .filter((h) => h.outcome === 'used')
+          .reduce((s, h) => s + Number(h.price || 0) * Number(h.qty || 1), 0),
+      0
+    );
+    const totalAlerts = users.reduce((sum, u) => sum + (u.alertLogs?.length || 0), 0);
+
+    $('adminStatInstalls').textContent = String(Number(store.metrics?.installs || 0));
+    $('adminStatUsers').textContent = String(users.length);
+    $('adminUsersBreakdown').textContent = `${homeCount} Home • ${shopCount} Shop`;
+    $('adminStatItems').textContent = String(totalItems);
+    $('adminStatSaved').textContent = `₹${totalSaved} saved total`;
+    $('adminStatAlerts').textContent = String(totalAlerts);
+    $('adminServerBadge').textContent = serverHealth.online ? 'Server Connected' : 'Browser Storage';
+
+    const listEl = $('adminUsersList');
+    listEl.innerHTML = '';
+    if (users.length === 0) {
+      listEl.innerHTML = '<div class="admin-user-row"><small>No registered accounts yet.</small></div>';
+      return;
+    }
+
+    for (const u of users) {
+      const row = document.createElement('div');
+      row.className = 'admin-user-row';
+      const badge = u.type === 'shop' ? '🏪 Shop' : '🏠 Home';
+      row.innerHTML = `
+        <div>
+          <strong>${escapeHtml(u.accountName)} • ${badge}</strong>
+          <small>WhatsApp: +${escapeHtml(u.whatsappNumber)} • Alert: ${escapeHtml(u.alertTime || '09:00')} • Joined ${new Date(u.createdAt).toLocaleDateString('en-IN')}</small>
+        </div>
+        <span class="list-count-pill">${u.items.length} active • ${(u.alertLogs || []).length} alerts</span>
+      `;
+      listEl.appendChild(row);
+    }
+  }
+
   function render() {
+    $('adminView').classList.toggle('hidden', !adminMode);
+    if (adminMode) {
+      $('authView').classList.add('hidden');
+      $('appShell').classList.add('hidden');
+      renderAdminDashboard();
+      return;
+    }
+
     const acct = getActiveAccount();
     const isLoggedIn = Boolean(acct);
 
@@ -485,10 +556,13 @@
         .slice(0, 3)
         .map(({ item, st }) => `${item.name} (${st.label})`)
         .join(', ');
-      $('reminderHeadline').textContent =
-        expiredCount > 0
-          ? `🚨 ${expiredCount} expired and ${soonCount} expiring soon in ${acct.accountName}!`
-          : `⚠️ ${soonCount} item(s) expiring soon in ${acct.accountName}!`;
+      $('reminderHeadline').textContent = shop
+        ? expiredCount > 0
+          ? `🏪 Shop Stock Alert: ${expiredCount} expired, ${soonCount} near expiry`
+          : `🏪 Shop Stock Alert: ${soonCount} batch(es) near expiry`
+        : expiredCount > 0
+          ? `🏠 Home Reminder: ${expiredCount} expired, ${soonCount} expiring soon`
+          : `🏠 Home Reminder: ${soonCount} item(s) expiring soon`;
       $('reminderDetail').textContent =
         urgentItems.length > 3 ? `${preview} +${urgentItems.length - 3} more` : preview;
       $('autoAlertStatusLine').textContent = permGranted
@@ -622,8 +696,8 @@
 
     const pillClass =
       st.key === 'expired' ? 'pill-expired' : st.key === 'soon' ? 'pill-soon' : 'pill-safe';
-    const finishLabel = shop ? '✅ Sold / Clear' : '✅ Mark Finished';
-    const waLabel = shop && st.key === 'soon' ? '🏷️ 20% Offer' : '💬 Share';
+    const finishLabel = shop ? 'Mark Sold' : 'Mark Finished';
+    const waLabel = shop && st.key === 'soon' ? '20% Offer' : 'Share';
     const tip = CATEGORY_TIPS[item.category] || CATEGORY_TIPS.Other;
     const catIcon = CATEGORY_ICONS[item.category] || '📦';
     const barColor = st.key === 'expired' ? 'var(--danger)' : st.key === 'soon' ? 'var(--warn)' : 'var(--ok)';
@@ -644,10 +718,10 @@
         <div class="freshness-fill" style="width:${barPct}%;background:${barColor}"></div>
       </div>
       <div class="item-meta">
-        <span class="meta-chip">📅 ${formatReadableDate(item.expiryDate)}</span>
+        <span class="meta-chip">Exp: ${formatReadableDate(item.expiryDate)}</span>
         ${item.price ? `<span class="meta-chip">₹${Number(item.price) * Number(item.qty || 1)}</span>` : ''}
-        ${shop && item.batch ? `<span class="meta-chip">🔖 ${escapeHtml(item.batch)}</span>` : ''}
-        ${shop && item.rack ? `<span class="meta-chip">📍 ${escapeHtml(item.rack)}</span>` : ''}
+        ${shop && item.batch ? `<span class="meta-chip">Batch: ${escapeHtml(item.batch)}</span>` : ''}
+        ${shop && item.rack ? `<span class="meta-chip">Rack: ${escapeHtml(item.rack)}</span>` : ''}
         <span class="qty-stepper" title="Adjust quantity">
           <button type="button" class="qty-btn" data-action="dec">−</button>
           <strong>${item.qty || 1}</strong>
@@ -658,10 +732,10 @@
       ${st.key !== 'safe' ? `<div class="tip-pill">${escapeHtml(tip)}</div>` : ''}
       <div class="item-actions">
         <button type="button" class="btn btn-sm btn-finish" data-action="finish">${finishLabel}</button>
+        <button type="button" class="btn btn-sm btn-outline" data-action="edit">Edit</button>
+        <button type="button" class="btn btn-sm btn-outline" data-action="sticker">Sticker</button>
         <button type="button" class="btn btn-sm btn-outline" data-action="whatsapp">${waLabel}</button>
-        <button type="button" class="btn btn-sm btn-outline" data-action="sticker" title="QR Sticker">🏷️</button>
-        <button type="button" class="btn btn-sm btn-outline" data-action="edit" title="Edit">✏️</button>
-        <button type="button" class="btn btn-sm btn-danger-outline" data-action="delete" title="Remove">🗑️</button>
+        <button type="button" class="btn btn-sm btn-danger-outline" data-action="delete">Delete</button>
       </div>
     `;
 
@@ -1057,10 +1131,11 @@
       .map(({ item, st }) => `• ${item.name} (${st.label})`)
       .join('\n');
 
-    const pushed = await fireSystemNotification(
-      `ShelfGuard Alert (${acct.accountName}): ${urgent.length} item(s)`,
-      summary
-    );
+    const notifTitle =
+      acct.type === 'shop'
+        ? `🏪 Shop Stock Alert (${acct.accountName}): ${urgent.length} batch(es)`
+        : `🏠 Home Expiry Alert (${acct.accountName}): ${urgent.length} item(s)`;
+    const pushed = await fireSystemNotification(notifTitle, summary);
 
     const channels = [];
     if (pushed) channels.push('browser-push');
@@ -1868,6 +1943,59 @@
       executeDeleteAccount(target);
     });
 
+    $('btnSettingsHelp').addEventListener('click', () => {
+      closeModal('settingsModal');
+      openModal('helpModal');
+    });
+
+    $('btnSettingsLogout').addEventListener('click', () => {
+      closeModal('settingsModal');
+      $('btnLogout').click();
+    });
+
+    $('btnOpenAdminLogin').addEventListener('click', () => {
+      $('adminPasscodeInput').value = '';
+      $('adminLoginError').classList.add('hidden');
+      openModal('adminLoginModal');
+      setTimeout(() => $('adminPasscodeInput').focus(), 50);
+    });
+
+    $('adminLoginForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const savedPin = localStorage.getItem(ADMIN_PIN_KEY) || '202699';
+      const entered = $('adminPasscodeInput').value.trim();
+      const errEl = $('adminLoginError');
+      if (!entered || entered !== savedPin) {
+        errEl.textContent = 'Invalid admin passcode.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      errEl.classList.add('hidden');
+      closeModal('adminLoginModal');
+      adminMode = true;
+      render();
+    });
+
+    $('btnAdminRefresh').addEventListener('click', async () => {
+      await fetchServerStatusAndHydrate();
+      renderAdminDashboard();
+      showToast('Admin metrics refreshed.');
+    });
+
+    $('btnAdminExit').addEventListener('click', () => {
+      adminMode = false;
+      render();
+    });
+
+    $('adminPinChangeForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const nextPin = $('adminNewPasscode').value.trim();
+      if (nextPin.length < 4) return;
+      localStorage.setItem(ADMIN_PIN_KEY, nextPin);
+      $('adminNewPasscode').value = '';
+      showToast('Admin passcode updated!');
+    });
+
     $('btnClearAccount').addEventListener('click', () => {
       const acct = getActiveAccount();
       if (!confirm(`Clear all items and history in ${acct.accountName}?`)) return;
@@ -1890,8 +2018,29 @@
 
   // ---------- Init ----------
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    });
+    navigator.serviceWorker
+      .register('./sw.js')
+      .then((reg) => {
+        if (reg && reg.update) reg.update().catch(() => {});
+      })
+      .catch(() => {});
   }
+
+  window.addEventListener('appinstalled', async () => {
+    store.metrics = { installs: Number(store.metrics?.installs || 0) + 1 };
+    saveStore(false);
+    try {
+      await fetch('/api/metrics/install', { method: 'POST' });
+    } catch {
+      // Static hosting tracks local install count
+    }
+  });
 
   bindEvents();
   setSignupType('home');
