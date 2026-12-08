@@ -268,6 +268,9 @@
           <span class="search-icon">🔍</span>
           <input type="search" id="searchInput" placeholder="Search by item name, barcode, category, or batch..." />
         </div>
+        <select id="categoryFilterSelect" class="sort-select" aria-label="Filter by category">
+          <option value="all">All Categories</option>
+        </select>
         <select id="sortSelect" class="sort-select" aria-label="Sort items">
           <option value="expiry">Sort: Soonest Expiry</option>
           <option value="newest">Sort: Recently Added</option>
@@ -293,9 +296,29 @@
     <main class="items-section">
       <div class="list-section-head">
         <h2 class="list-section-title" id="listSectionTitle">All Active Items</h2>
-        <span class="list-count-pill" id="listCountPill">0 items</span>
+        <div class="list-head-right">
+          <div class="view-switch" role="group" aria-label="List density view">
+            <button type="button" class="view-btn active" id="btnViewCards">Cards</button>
+            <button type="button" class="view-btn" id="btnViewCompact">Compact</button>
+          </div>
+          <span class="list-count-pill" id="listCountPill">0 items</span>
+        </div>
       </div>
       <div id="itemsList" class="items-list"></div>
+      <div id="paginationBar" class="pagination-bar hidden">
+        <span class="pagination-info" id="paginationInfo">Showing 0–0 of 0</span>
+        <div class="pagination-controls">
+          <select id="pageSizeSelect" class="page-size-select" aria-label="Items per page">
+            <option value="12">12 / page</option>
+            <option value="25">25 / page</option>
+            <option value="50">50 / page</option>
+            <option value="all">Show All</option>
+          </select>
+          <button type="button" class="btn btn-sm btn-outline" id="btnPagePrev">‹ Prev</button>
+          <span class="page-indicator" id="pageIndicator">1 / 1</span>
+          <button type="button" class="btn btn-sm btn-outline" id="btnPageNext">Next ›</button>
+        </div>
+      </div>
       <div id="emptyState" class="empty-state hidden">
         <div class="empty-emoji">📦</div>
         <h3 id="emptyTitle">No items found</h3>

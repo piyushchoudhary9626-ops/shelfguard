@@ -38,6 +38,10 @@
   let barcodeCatalog = loadCatalog();
   let serverHealth = { whatsappCloudConfigured: false, webhookConfigured: false, online: false };
   let activeFilter = 'all';
+  let activeCategoryFilter = 'all';
+  let viewMode = localStorage.getItem('sg_view_mode') === 'compact' ? 'compact' : 'cards';
+  let pageSize = 12;
+  let currentPage = 1;
   let searchQuery = '';
   let sortBy = 'expiry';
   let signupType = 'home';
@@ -622,6 +626,40 @@
       });
     }
 
+    // Build dynamic category filter counts for the current list
+    const catSelect = $('categoryFilterSelect');
+    if (catSelect) {
+      const catCounts = new Map();
+      for (const entry of rows) {
+        const obj = activeFilter === 'history' ? entry : entry.item;
+        const cat = String(obj.category || 'Other').trim() || 'Other';
+        catCounts.set(cat, (catCounts.get(cat) || 0) + 1);
+      }
+      catSelect.innerHTML = '';
+      const allOpt = document.createElement('option');
+      allOpt.value = 'all';
+      allOpt.textContent = `All Categories (${rows.length})`;
+      catSelect.appendChild(allOpt);
+
+      for (const [cat, cnt] of Array.from(catCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+        const opt = document.createElement('option');
+        opt.value = cat;
+        opt.textContent = `${cat} (${cnt})`;
+        catSelect.appendChild(opt);
+      }
+      if (activeCategoryFilter !== 'all' && !catCounts.has(activeCategoryFilter)) {
+        activeCategoryFilter = 'all';
+      }
+      catSelect.value = activeCategoryFilter;
+    }
+
+    if (activeCategoryFilter !== 'all') {
+      rows = rows.filter((entry) => {
+        const obj = activeFilter === 'history' ? entry : entry.item;
+        return (String(obj.category || 'Other').trim() || 'Other') === activeCategoryFilter;
+      });
+    }
+
     const SECTION_TITLES = {
       all: 'All Active Items',
       soon: 'Expiring Soon',
@@ -632,8 +670,15 @@
     $('listSectionTitle').textContent = SECTION_TITLES[activeFilter] || 'Items';
     $('listCountPill').textContent = `${rows.length} item${rows.length === 1 ? '' : 's'}`;
 
+    const isCompact = viewMode === 'compact';
+    container.classList.toggle('is-compact', isCompact);
+    $('btnViewCards').classList.toggle('active', !isCompact);
+    $('btnViewCompact').classList.toggle('active', isCompact);
+
+    const pagBar = $('paginationBar');
     container.innerHTML = '';
     if (rows.length === 0) {
+      if (pagBar) pagBar.classList.add('hidden');
       empty.classList.remove('hidden');
       $('emptyTitle').textContent =
         activeFilter === 'history'
@@ -647,9 +692,18 @@
     }
 
     empty.classList.add('hidden');
-    const frag = document.createDocumentFragment();
 
-    for (const entry of rows) {
+    const limit = pageSize === 'all' ? rows.length : Math.max(1, Number(pageSize || 12));
+    const totalPages = Math.max(1, Math.ceil(rows.length / limit));
+    if (currentPage > totalPages) currentPage = totalPages;
+    if (currentPage < 1) currentPage = 1;
+
+    const startIdx = (currentPage - 1) * limit;
+    const endIdx = Math.min(rows.length, startIdx + limit);
+    const pageRows = rows.slice(startIdx, endIdx);
+
+    const frag = document.createDocumentFragment();
+    for (const entry of pageRows) {
       if (activeFilter === 'history') {
         frag.appendChild(buildHistoryCard(entry));
       } else {
@@ -657,6 +711,15 @@
       }
     }
     container.appendChild(frag);
+
+    if (pagBar) {
+      pagBar.classList.remove('hidden');
+      $('paginationInfo').textContent = `Showing ${startIdx + 1}–${endIdx} of ${rows.length}`;
+      $('pageIndicator').textContent = `${currentPage} / ${totalPages}`;
+      $('btnPagePrev').disabled = currentPage <= 1;
+      $('btnPageNext').disabled = currentPage >= totalPages;
+      $('pageSizeSelect').value = String(pageSize);
+    }
   }
 
   function buildActiveCard(item, st, shop) {
@@ -740,14 +803,15 @@
       </div>
     `;
     card.querySelector('[data-action="readd"]').addEventListener('click', () => {
-      const acct = getActiveAccount();
       openItemModal({
         name: entry.name,
         category: entry.category,
         code: entry.code || '',
         qty: entry.qty || 1,
         price: entry.price || '',
-        expiryDate: formatDateInput(addDays(todayLocal(), Number(acct.defaultReminderDays || 3) + 7)),
+        expiryDate: '',
+        needsManualExpiry: true,
+        manualExpiryText: 'Re-adding from history — enter the expiry date printed on this pack.',
       });
     });
     card.querySelector('[data-action="purge"]').addEventListener('click', () => {
@@ -841,13 +905,16 @@
   function openItemModal(prefill = null) {
     const acct = getActiveAccount();
     const isEdit = Boolean(prefill && prefill.id);
+    const allowAutoExpiry = isEdit || Boolean(prefill && prefill.fromScanExpiry);
     const showBarcodeHint = Boolean(prefill && prefill.needsManualExpiry);
     $('itemModalTitle').textContent = isEdit ? '✏️ Edit Item' : `➕ Add Item (${acct.accountName})`;
     $('fieldId').value = isEdit ? prefill.id : '';
     $('fieldCode').value = prefill?.code || '';
     $('fieldName').value = prefill?.name || '';
     $('fieldCategory').value = prefill?.category || 'Groceries';
-    $('fieldExpiry').value = prefill?.expiryDate || '';
+    $('fieldExpiry').value = allowAutoExpiry ? prefill?.expiryDate || '' : '';
+    $('expiryScanHint').textContent =
+      prefill?.manualExpiryText || "Barcodes don't include expiry dates — please enter the date printed on the pack.";
     $('expiryScanHint').classList.toggle('hidden', !showBarcodeHint);
     $('fieldQty').value = prefill?.qty || 1;
     $('fieldPrice').value = prefill?.price ?? '';
@@ -863,6 +930,23 @@
         $('fieldName').focus();
       }
     }, 50);
+  }
+
+  function extractExpiryFromScannedCode(code) {
+    // Support ISO date inside scanned text (e.g. EXP:2026-12-31) or GS1-128 AI (17)YYMMDD / 01<14>17YYMMDD
+    const isoMatch = code.match(/\bexp(?:iry)?[:=\s]+(\d{4}-\d{2}-\d{2})\b/i);
+    if (isoMatch) return isoMatch[1];
+
+    const gs1Match = code.match(/(?:\(17\)|(?:^|\x1D)01\d{14}17)(\d{2})(\d{2})(\d{2})/);
+    if (gs1Match) {
+      const yy = Number(gs1Match[1]);
+      const mm = Number(gs1Match[2]);
+      const dd = Number(gs1Match[3]) || 28;
+      if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+        return `20${String(yy).padStart(2, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+      }
+    }
+    return '';
   }
 
   // ---------- QR / Barcode Parsing & Scanning ----------
@@ -885,6 +969,7 @@
         name,
         category,
         expiryDate: formatDateInput(addDays(todayLocal(), days)),
+        fromScanExpiry: true,
         qty,
         price,
       });
@@ -892,6 +977,7 @@
       return;
     }
 
+    const scannedExp = extractExpiryFromScannedCode(code);
     const acct = getActiveAccount();
     const existing = acct.items.find((i) => i.code && i.code === code);
     if (existing) {
@@ -906,17 +992,32 @@
         code,
         name: catalogHit.name,
         category: catalogHit.category,
-        expiryDate: '',
-        needsManualExpiry: true,
+        expiryDate: scannedExp,
+        fromScanExpiry: Boolean(scannedExp),
+        needsManualExpiry: !scannedExp,
         qty: 1,
         price: catalogHit.price ?? '',
       });
-      showToast(`Barcode matched: ${catalogHit.name}. Enter expiry date from the pack.`);
+      showToast(
+        scannedExp
+          ? `Barcode matched: ${catalogHit.name} (expiry read from barcode).`
+          : `Barcode matched: ${catalogHit.name}. Enter expiry date from the pack.`
+      );
       return;
     }
 
-    openItemModal({ code, name: '', expiryDate: '', needsManualExpiry: true });
-    showToast('Barcode scanned! Enter item name and expiry date.');
+    openItemModal({
+      code,
+      name: '',
+      expiryDate: scannedExp,
+      fromScanExpiry: Boolean(scannedExp),
+      needsManualExpiry: !scannedExp,
+    });
+    showToast(
+      scannedExp
+        ? 'Barcode scanned with expiry date! Enter item name.'
+        : 'Barcode scanned! Enter item name and expiry date.'
+    );
   }
 
   async function startCamera() {
@@ -2540,6 +2641,8 @@
     document.querySelectorAll('.tab-btn, .stat-card, .mnav-btn[data-filter]').forEach((el) => {
       el.addEventListener('click', () => {
         activeFilter = el.dataset.filter;
+        activeCategoryFilter = 'all';
+        currentPage = 1;
         render();
         const toolbar = $('itemsToolbar');
         if (toolbar && toolbar.scrollIntoView) {
@@ -2557,12 +2660,54 @@
 
     $('searchInput').addEventListener('input', (e) => {
       searchQuery = e.target.value;
+      currentPage = 1;
+      renderList();
+    });
+
+    $('categoryFilterSelect').addEventListener('change', (e) => {
+      activeCategoryFilter = e.target.value || 'all';
+      currentPage = 1;
       renderList();
     });
 
     $('sortSelect').addEventListener('change', (e) => {
       sortBy = e.target.value;
+      currentPage = 1;
       renderList();
+    });
+
+    $('btnViewCards').addEventListener('click', () => {
+      viewMode = 'cards';
+      localStorage.setItem('sg_view_mode', viewMode);
+      renderList();
+    });
+
+    $('btnViewCompact').addEventListener('click', () => {
+      viewMode = 'compact';
+      localStorage.setItem('sg_view_mode', viewMode);
+      renderList();
+    });
+
+    $('pageSizeSelect').addEventListener('change', (e) => {
+      pageSize = e.target.value === 'all' ? 'all' : Number(e.target.value || 12);
+      currentPage = 1;
+      renderList();
+    });
+
+    $('btnPagePrev').addEventListener('click', () => {
+      if (currentPage > 1) {
+        currentPage--;
+        renderList();
+        const toolbar = $('itemsToolbar');
+        if (toolbar && toolbar.scrollIntoView) toolbar.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+
+    $('btnPageNext').addEventListener('click', () => {
+      currentPage++;
+      renderList();
+      const toolbar = $('itemsToolbar');
+      if (toolbar && toolbar.scrollIntoView) toolbar.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
 
     // Scanner Controls

@@ -1556,6 +1556,113 @@ body {
   transform: none;
 }
 
+.list-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.view-switch {
+  display: inline-flex;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 2px;
+}
+
+.view-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.view-btn.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+.items-list.is-compact {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.items-list.is-compact .item-card {
+  padding: 10px 14px;
+  gap: 7px;
+  border-radius: 12px;
+}
+
+.items-list.is-compact .cat-avatar {
+  width: 32px;
+  height: 32px;
+  font-size: 1rem;
+  border-radius: 9px;
+}
+
+.items-list.is-compact .freshness-bar,
+.items-list.is-compact .tip-pill {
+  display: none;
+}
+
+.items-list.is-compact .item-actions {
+  padding-top: 6px;
+}
+
+.pagination-bar {
+  margin-top: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  box-shadow: var(--shadow-sm);
+}
+
+.pagination-info {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.page-size-select {
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.page-indicator {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text);
+  min-width: 48px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 480px) {
   .status-picklist,
   .export-date-grid {
