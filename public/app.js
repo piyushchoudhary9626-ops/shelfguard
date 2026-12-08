@@ -1354,12 +1354,12 @@
     if (matched.length === 0) {
       summaryEl.textContent = 'No items match the selected status & date filter.';
       $('btnShareExcel').disabled = true;
-      $('btnShareWaText').disabled = true;
+      $('btnShareExcelWhatsapp').disabled = true;
       return;
     }
 
     $('btnShareExcel').disabled = false;
-    $('btnShareWaText').disabled = false;
+    $('btnShareExcelWhatsapp').disabled = false;
     summaryEl.textContent = `${matched.length} item(s) ready • ${groups.length} category Excel sheet(s) + Overview tab`;
 
     const overviewPill = document.createElement('span');
@@ -1838,40 +1838,56 @@
     return { bytes: buildZipStore(zipFiles), sheetCount: sheets.length };
   }
 
-  async function shareOrDownloadFilteredExcel() {
+  function prepareFilteredExcelPayload() {
     const acct = getActiveAccount();
-    if (!acct) return;
+    if (!acct) return null;
     const { statuses, dateFrom, dateTo } = readExportModalFilterState();
     const entries = getExportEntriesForAccount(acct, statuses, dateFrom, dateTo);
     if (entries.length === 0) {
       showToast('No items match the selected filter.');
-      return;
+      return null;
     }
-
     const filterMeta = formatFilterBadgeText(statuses, dateFrom, dateTo);
     const { bytes, sheetCount } = buildMultiSheetXlsx(acct, entries, filterMeta);
     const filename = `shelfguard-${acct.type}-report-${formatDateInput(todayLocal())}.xlsx`;
     const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-    const file = new File([bytes], filename, { type: mime });
+    return { acct, entries, bytes, sheetCount, filename, mime };
+  }
+
+  function downloadFilteredExcelLocal() {
+    const payload = prepareFilteredExcelPayload();
+    if (!payload) return;
+    downloadFile(payload.filename, payload.bytes, payload.mime);
+    closeModal('shareListModal');
+    showToast(`Downloaded ${payload.filename} (${payload.sheetCount} sheets) locally!`);
+  }
+
+  async function shareExcelOnWhatsapp() {
+    const payload = prepareFilteredExcelPayload();
+    if (!payload) return;
+    const file = new File([payload.bytes], payload.filename, { type: payload.mime });
 
     if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
         await navigator.share({
-          title: `ShelfGuard — ${acct.accountName}`,
-          text: `${acct.accountName}: ${entries.length} item(s) across ${sheetCount} sheets (${filterMeta.stText}).`,
+          title: `ShelfGuard — ${payload.acct.accountName}`,
           files: [file],
         });
         closeModal('shareListModal');
-        showToast(`Excel (.xlsx) with ${sheetCount} sheets shared!`);
+        showToast(`Excel (.xlsx) with ${payload.sheetCount} sheets shared!`);
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;
       }
     }
 
-    downloadFile(filename, bytes, mime);
+    // Desktop / unsupported browser fallback: save .xlsx locally and open WhatsApp chat to attach file
+    downloadFile(payload.filename, payload.bytes, payload.mime);
+    const phone = normalizeWhatsapp(payload.acct?.whatsappNumber);
+    const chatUrl = phone ? `https://wa.me/${phone}` : 'https://wa.me/';
     closeModal('shareListModal');
-    showToast(`Downloaded Excel (.xlsx) with ${sheetCount} category sheets!`);
+    window.open(chatUrl, '_blank', 'noopener');
+    showToast(`Excel (.xlsx) saved locally! Tap Attach Document in WhatsApp to send ${payload.filename}.`);
   }
 
   function shareAllUrgentWhatsApp() {
@@ -1879,35 +1895,6 @@
     if (!acct) return;
     const urgent = getUrgentEntries(acct);
     openExportModal(urgent.length > 0 ? 'urgent' : 'all');
-  }
-
-  function sendCleanWhatsAppSummary() {
-    const acct = getActiveAccount();
-    if (!acct) return;
-    const { statuses, dateFrom, dateTo } = readExportModalFilterState();
-    const matched = getExportEntriesForAccount(acct, statuses, dateFrom, dateTo);
-    if (matched.length === 0) {
-      showToast('No items match the selected filter.');
-      return;
-    }
-
-    const { stText, rangeText } = formatFilterBadgeText(statuses, dateFrom, dateTo);
-    const MAX_LINES = 15;
-    const shown = matched.slice(0, MAX_LINES);
-    const lines = shown.map(({ item, st }, idx) => {
-      const priceText = item.price ? ` | Rs.${Number(item.price) * Number(item.qty || 1)}` : '';
-      return `${idx + 1}. *${item.name}* [${item.category}] — ${st.label} (Exp: ${formatReadableDate(item.expiryDate)}, Qty: ${item.qty || 1}${priceText})`;
-    });
-    const extraLine =
-      matched.length > MAX_LINES
-        ? `\n\n...and *${matched.length - MAX_LINES} more item(s)* (download Excel .xlsx in ShelfGuard for category-wise sheets).`
-        : '';
-
-    const tag = isShopAccount() ? '[SHOP STOCK REPORT]' : '[HOME INVENTORY REPORT]';
-    const header = `*${tag} ${acct.accountName}*\nFilter: ${stText}\nDates: ${rangeText}\nTotal Items: ${matched.length}\n\n`;
-
-    closeModal('shareListModal');
-    window.open(buildWhatsAppUrl(`${header}${lines.join('\n')}${extraLine}`), '_blank', 'noopener');
   }
 
   function shareSingleWhatsApp(item, st) {
@@ -2671,9 +2658,9 @@
       });
     });
 
-    $('btnShareExcel').addEventListener('click', shareOrDownloadFilteredExcel);
+    $('btnShareExcel').addEventListener('click', downloadFilteredExcelLocal);
 
-    $('btnShareWaText').addEventListener('click', sendCleanWhatsAppSummary);
+    $('btnShareExcelWhatsapp').addEventListener('click', shareExcelOnWhatsapp);
 
     $('btnExportExcelAll').addEventListener('click', () => {
       closeModal('settingsModal');
