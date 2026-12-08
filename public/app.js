@@ -2425,6 +2425,16 @@
     const saved = Number(localStorage.getItem('sg_user_rating') || 5);
     setSelectedStars(saved);
     $('rateFeedbackInput').value = localStorage.getItem('sg_user_feedback') || '';
+    const playUrl = String(window.SHELFGUARD_CONFIG?.PLAY_STORE_URL || '').trim();
+    const playBtn = $('btnRatePlayStore');
+    if (playBtn) {
+      if (playUrl) {
+        playBtn.href = playUrl;
+        playBtn.classList.remove('hidden');
+      } else {
+        playBtn.classList.add('hidden');
+      }
+    }
     openModal('rateAppModal');
   }
 
@@ -3503,9 +3513,38 @@
     document.querySelectorAll('#ratingStarsGroup .star-btn').forEach((btn) => {
       btn.addEventListener('click', () => setSelectedStars(Number(btn.dataset.star)));
     });
-    $('btnSubmitAppRating').addEventListener('click', () => {
+    $('btnSubmitAppRating').addEventListener('click', async () => {
+      const feedback = $('rateFeedbackInput').value.trim();
+      const acct = getActiveAccount();
       localStorage.setItem('sg_user_rating', String(selectedAppRating));
-      localStorage.setItem('sg_user_feedback', $('rateFeedbackInput').value.trim());
+      localStorage.setItem('sg_user_feedback', feedback);
+
+      try {
+        const localList = JSON.parse(localStorage.getItem('sg_local_ratings') || '[]');
+        localList.unshift({
+          accountName: acct?.accountName || 'User',
+          accountType: acct?.type || 'home',
+          stars: selectedAppRating,
+          feedback,
+          createdAt: new Date().toISOString(),
+        });
+        localStorage.setItem('sg_local_ratings', JSON.stringify(localList.slice(0, 50)));
+      } catch {
+        // ignore local log error
+      }
+
+      if (cloudEnabled() && window.ShelfGuardCloud?.submitRating) {
+        window.ShelfGuardCloud
+          .submitRating({
+            accountId: acct?.id || '',
+            accountName: acct?.accountName || 'User',
+            accountType: acct?.type || 'home',
+            stars: selectedAppRating,
+            feedback,
+          })
+          .catch(() => {});
+      }
+
       closeModal('rateAppModal');
       showToast(`Thank you for rating ShelfGuard ${selectedAppRating}/5 stars!`);
     });

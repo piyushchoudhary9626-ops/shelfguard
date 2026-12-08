@@ -96,8 +96,42 @@
     };
   }
 
+  async function loadRatingsData() {
+    const passcode = sessionStorage.getItem(ADMIN_PASS_TEMP) || '';
+    if (cloudEnabled() && passcode && window.ShelfGuardCloud?.adminRatings) {
+      const res = await window.ShelfGuardCloud.adminRatings(passcode);
+      if (res && res.ok && Array.isArray(res.ratings)) {
+        return {
+          cloudReady: true,
+          avgRating: Number(res.avgRating || 0),
+          totalCount: Number(res.totalCount || res.ratings.length || 0),
+          ratings: res.ratings,
+        };
+      }
+      if (res && res.error) {
+        return {
+          cloudReady: false,
+          error: res.error,
+          ...readLocalRatings(),
+        };
+      }
+    }
+    return { cloudReady: false, ...readLocalRatings() };
+  }
+
+  function readLocalRatings() {
+    try {
+      const arr = JSON.parse(localStorage.getItem('sg_local_ratings') || '[]');
+      const total = arr.length;
+      const avg = total > 0 ? Math.round((arr.reduce((s, r) => s + Number(r.stars || 0), 0) / total) * 10) / 10 : 0;
+      return { avgRating: avg, totalCount: total, ratings: arr };
+    } catch {
+      return { avgRating: 0, totalCount: 0, ratings: [] };
+    }
+  }
+
   async function renderDashboard() {
-    const overview = await loadStoreData();
+    const [overview, ratingData] = await Promise.all([loadStoreData(), loadRatingsData()]);
     const users = Array.isArray(overview.users) ? overview.users : [];
     const homeCount = users.filter((u) => u.type === 'home').length;
     const shopCount = users.filter((u) => u.type === 'shop').length;
@@ -114,22 +148,61 @@
     listEl.innerHTML = '';
     if (users.length === 0) {
       listEl.innerHTML = '<div class="admin-user-row"><small>No registered accounts yet.</small></div>';
-      return;
+    } else {
+      for (const u of users) {
+        const row = document.createElement('div');
+        row.className = 'admin-user-row';
+        const badge = u.type === 'shop' ? '🏪 Shop' : '🏠 Home';
+        const joined = u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-IN') : 'N/A';
+        row.innerHTML = `
+          <div>
+            <strong>${escapeHtml(u.accountName)} • ${badge}</strong>
+            <small>WhatsApp: +${escapeHtml(u.whatsappNumber)} • Alert: ${escapeHtml(u.alertTime || '09:00')} • Joined ${joined}</small>
+          </div>
+          <span class="list-count-pill">${u.activeItems ?? 0} active • ${u.alertCount ?? 0} alerts</span>
+        `;
+        listEl.appendChild(row);
+      }
     }
 
-    for (const u of users) {
-      const row = document.createElement('div');
-      row.className = 'admin-user-row';
-      const badge = u.type === 'shop' ? '🏪 Shop' : '🏠 Home';
-      const joined = u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-IN') : 'N/A';
-      row.innerHTML = `
-        <div>
-          <strong>${escapeHtml(u.accountName)} • ${badge}</strong>
-          <small>WhatsApp: +${escapeHtml(u.whatsappNumber)} • Alert: ${escapeHtml(u.alertTime || '09:00')} • Joined ${joined}</small>
-        </div>
-        <span class="list-count-pill">${u.activeItems ?? 0} active • ${u.alertCount ?? 0} alerts</span>
-      `;
-      listEl.appendChild(row);
+    const playUrl = String(window.SHELFGUARD_CONFIG?.PLAY_STORE_URL || '').trim();
+    const psEl = $('adminPlayStoreStatus');
+    if (psEl) {
+      psEl.textContent = playUrl
+        ? `Play Store Listing Connected: ${playUrl} (In-app ratings & Play Store button both active)`
+        : 'Showing in-app user ratings. When you publish to Google Play Store, add PLAY_STORE_URL in config.js so Rate App also links to Play Store reviews.';
+    }
+
+    const avgBadge = $('adminAvgRatingBadge');
+    if (avgBadge) {
+      avgBadge.textContent =
+        ratingData.totalCount > 0
+          ? `⭐ ${ratingData.avgRating} / 5 (${ratingData.totalCount} rating${ratingData.totalCount === 1 ? '' : 's'})`
+          : '0 ratings yet';
+    }
+
+    const ratingsEl = $('adminRatingsList');
+    if (ratingsEl) {
+      ratingsEl.innerHTML = '';
+      if (!ratingData.ratings || ratingData.ratings.length === 0) {
+        ratingsEl.innerHTML =
+          '<div class="admin-user-row"><small>No user ratings submitted yet. When users rate ShelfGuard from the ☰ menu, their stars and suggestions appear here.</small></div>';
+      } else {
+        for (const r of ratingData.ratings) {
+          const rDiv = document.createElement('div');
+          rDiv.className = 'admin-user-row';
+          const stars = '★'.repeat(Math.max(1, Math.min(5, Number(r.stars || 5))));
+          const dt = r.createdAt ? new Date(r.createdAt).toLocaleString('en-IN') : '';
+          const typeBadge = r.accountType === 'shop' ? '🏪 Shop' : '🏠 Home';
+          rDiv.innerHTML = `
+            <div>
+              <strong>${stars} (${r.stars}/5) — ${escapeHtml(r.accountName || 'User')} • ${typeBadge}</strong>
+              <small>${r.feedback ? escapeHtml(r.feedback) : 'No written comment'} ${dt ? `• ${dt}` : ''}</small>
+            </div>
+          `;
+          ratingsEl.appendChild(rDiv);
+        }
+      }
     }
   }
 

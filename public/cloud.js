@@ -99,9 +99,21 @@
       });
     },
     trackInstall: () => rpc('sg_track_install', {}),
+    submitRating: async ({ accountId, accountName, accountType, stars, feedback }) =>
+      rpc('sg_submit_rating', {
+        p_account_id: String(accountId || ''),
+        p_account_name: String(accountName || 'Anonymous'),
+        p_account_type: accountType === 'shop' ? 'shop' : 'home',
+        p_stars: Math.max(1, Math.min(5, Number(stars || 5))),
+        p_feedback: String(feedback || '').slice(0, 500),
+      }),
     adminOverview: async (passcode) => {
       const hash = await sha256Hex(passcode);
       return rpc('sg_admin_overview', { p_passcode_hash: hash });
+    },
+    adminRatings: async (passcode) => {
+      const hash = await sha256Hex(passcode);
+      return rpc('sg_admin_ratings', { p_passcode_hash: hash });
     },
     adminSetPasscode: async (oldPasscode, newPasscode) => {
       const oldHash = await sha256Hex(oldPasscode);
