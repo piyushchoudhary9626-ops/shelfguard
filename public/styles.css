@@ -1395,12 +1395,13 @@ body {
 
 .export-modal-body {
   display: grid;
-  gap: 14px;
+  gap: 10px;
+  padding: 14px 18px 18px;
 }
 
 .export-section {
   display: grid;
-  gap: 8px;
+  gap: 6px;
 }
 
 .export-label {
@@ -1426,7 +1427,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 11px;
+  padding: 7px 10px;
   border-radius: 12px;
   border: 1.5px solid var(--border-strong);
   background: var(--surface);

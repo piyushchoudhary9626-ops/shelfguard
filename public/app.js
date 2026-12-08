@@ -886,7 +886,10 @@
 
   // ---------- Modal Helpers ----------
   function openModal(id) {
-    $(id).classList.remove('hidden');
+    const el = $(id);
+    el.classList.remove('hidden');
+    const card = el.querySelector('.modal-card');
+    if (card) card.scrollTop = 0;
     syncMobileNavActive();
   }
 
@@ -1331,10 +1334,7 @@
   }
 
   function buildWhatsAppUrl(text) {
-    const acct = getActiveAccount();
-    const phone = normalizeWhatsapp(acct?.whatsappNumber);
-    const encoded = encodeURIComponent(text);
-    return phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+    return `https://wa.me/?text=${encodeURIComponent(text)}`;
   }
 
   function getUrgentEntries(acct) {
@@ -2119,14 +2119,15 @@
       }
     }
 
-    // Never auto-download locally or open an empty WhatsApp chat on unsupported desktop browsers
+    // Desktop fallback: open WhatsApp contact picker (never hardcoded to registered phone, never auto-downloads locally)
     if (notice) {
       notice.textContent =
-        'Desktop browsers do not allow websites to auto-attach .xlsx files directly inside WhatsApp Web. Click "Download Excel (.xlsx) Locally" above first, then attach the downloaded file inside your WhatsApp chat.';
+        'WhatsApp contact picker opened! Desktop browsers cannot auto-attach .xlsx files inside WhatsApp Web — click "Download Excel (.xlsx) Locally" above first, then attach it in your chosen WhatsApp chat.';
       notice.classList.remove('hidden');
-    } else {
-      showToast('Use Download Excel (.xlsx) above, then attach the file inside WhatsApp.');
     }
+    const waPickerUrl = `https://wa.me/?text=${encodeURIComponent(`ShelfGuard Excel Report (${payload.filename})`)}`;
+    window.open(waPickerUrl, '_blank', 'noopener');
+    showToast('Select a contact in WhatsApp, then attach your downloaded .xlsx file.');
   }
 
   function shareAllUrgentWhatsApp() {
