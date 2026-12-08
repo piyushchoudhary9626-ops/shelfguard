@@ -3348,6 +3348,14 @@
       showToast('Logged out.');
     }
 
+    $('btnModalLoginAccount').addEventListener('click', () => {
+      closeModal('accountModal');
+      store.activeUserId = null;
+      saveStore();
+      showAuthTab('login');
+      render();
+    });
+
     $('btnModalAddAccount').addEventListener('click', () => {
       closeModal('accountModal');
       store.activeUserId = null;

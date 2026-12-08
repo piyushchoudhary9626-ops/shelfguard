@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shelfguard-v32';
+const CACHE_NAME = 'shelfguard-v33';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (event) => {
