@@ -10,9 +10,12 @@ const STORE_FILE = path.join(DATA_DIR, 'store.json');
 
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN || '';
 const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID || '';
+const WHATSAPP_TEMPLATE_NAME = process.env.WHATSAPP_TEMPLATE_NAME || '';
+const WHATSAPP_TEMPLATE_LANG = process.env.WHATSAPP_TEMPLATE_LANG || 'en_US';
 const ALERT_WEBHOOK_URL = process.env.ALERT_WEBHOOK_URL || '';
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const TZ_OFFSET_MINUTES = Number(process.env.TZ_OFFSET_MINUTES ?? 330);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -110,21 +113,29 @@ function writeStore(data) {
   return clean;
 }
 
-// ---------- Date & Expiry Helpers ----------
+// ---------- Date & Expiry Helpers (IST / Configured Offset) ----------
+function getZonedParts(now = new Date()) {
+  const shifted = new Date(now.getTime() + TZ_OFFSET_MINUTES * 60000);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    hhmm: `${String(shifted.getUTCHours()).padStart(2, '0')}:${String(shifted.getUTCMinutes()).padStart(2, '0')}`,
+    dateKey: `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`,
+    todayUtcMs: Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()),
+  };
+}
+
 function localDateKey(date = new Date()) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getZonedParts(date).dateKey;
 }
 
 function daysUntil(expiryStr) {
   if (!expiryStr || !/^\d{4}-\d{2}-\d{2}$/.test(expiryStr)) return 9999;
   const [y, m, d] = expiryStr.split('-').map(Number);
-  const exp = new Date(y, m - 1, d);
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.round((exp.getTime() - today.getTime()) / 86400000);
+  const expUtcMs = Date.UTC(y, m - 1, d);
+  const { todayUtcMs } = getZonedParts();
+  return Math.round((expUtcMs - todayUtcMs) / 86400000);
 }
 
 function getUrgentItemsForUser(user) {
@@ -143,23 +154,48 @@ function getUrgentItemsForUser(user) {
 }
 
 // ---------- Automatic WhatsApp / Webhook Delivery ----------
-async function sendWhatsAppCloudMessage(toDigits, messageText) {
+async function sendWhatsAppCloudMessage(toDigits, messageText, templateVars = null) {
   if (!WHATSAPP_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !toDigits) {
     return { sent: false, channel: 'whatsapp-cloud', reason: 'WhatsApp Cloud API credentials not configured' };
   }
   const url = `https://graph.facebook.com/v21.0/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
+  let payload;
+
+  if (WHATSAPP_TEMPLATE_NAME) {
+    const templateObj = {
+      name: WHATSAPP_TEMPLATE_NAME,
+      language: { code: WHATSAPP_TEMPLATE_LANG },
+    };
+    if (WHATSAPP_TEMPLATE_NAME !== 'hello_world' && Array.isArray(templateVars) && templateVars.length > 0) {
+      templateObj.components = [
+        {
+          type: 'body',
+          parameters: templateVars.map((v) => ({ type: 'text', text: String(v).slice(0, 500) })),
+        },
+      ];
+    }
+    payload = {
+      messaging_product: 'whatsapp',
+      to: toDigits,
+      type: 'template',
+      template: templateObj,
+    };
+  } else {
+    payload = {
+      messaging_product: 'whatsapp',
+      to: toDigits,
+      type: 'text',
+      text: { body: messageText },
+    };
+  }
+
   const res = await fetch(url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${WHATSAPP_TOKEN}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      messaging_product: 'whatsapp',
-      to: toDigits,
-      type: 'text',
-      text: { body: messageText },
-    }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const errText = await res.text();
@@ -207,8 +243,7 @@ async function supabaseFetch(restPath, options = {}) {
 
 async function runSupabaseExpirySweep(forceUserId = null) {
   const now = new Date();
-  const today = localDateKey(now);
-  const currentHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const { dateKey: today, hhmm: currentHHMM } = getZonedParts(now);
   const triggered = [];
 
   const accounts = await supabaseFetch('sg_accounts?select=*');
@@ -243,8 +278,9 @@ async function runSupabaseExpirySweep(forceUserId = null) {
     const lines = urgent.slice(0, 8).map((u) => `• ${u.item.name} (${u.status}, Exp: ${u.item.expiryDate})`);
     const prefix = acc.account_type === 'shop' ? '🏪 ShelfGuard Shop Stock Alert' : '🏠 ShelfGuard Home Reminder';
     const msg = `${prefix} (${acc.account_name}):\n${lines.join('\n')}`;
+    const summaryInline = urgent.slice(0, 5).map((u) => `${u.item.name} (${u.status})`).join(', ');
 
-    const waResult = await sendWhatsAppCloudMessage(acc.whatsapp_number, msg);
+    const waResult = await sendWhatsAppCloudMessage(acc.whatsapp_number, msg, [acc.account_name, summaryInline]);
     const webhookResult = await sendWebhookAlert({
       userId: acc.id,
       accountName: acc.account_name,
@@ -291,8 +327,7 @@ async function runScheduledExpirySweep(forceUserId = null) {
 
   const store = readStore();
   const now = new Date();
-  const today = localDateKey(now);
-  const currentHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const { dateKey: today, hhmm: currentHHMM } = getZonedParts(now);
   let changed = false;
   const triggered = [];
 
@@ -310,8 +345,9 @@ async function runScheduledExpirySweep(forceUserId = null) {
     const lines = urgent.slice(0, 8).map((u) => `• ${u.item.name} (${u.status}, Exp: ${u.item.expiryDate})`);
     const prefix = user.type === 'shop' ? '🏪 ShelfGuard Shop Stock Alert' : '🏠 ShelfGuard Home Reminder';
     const msg = `${prefix} (${user.accountName}):\n${lines.join('\n')}`;
+    const summaryInline = urgent.slice(0, 5).map((u) => `${u.item.name} (${u.status})`).join(', ');
 
-    const waResult = await sendWhatsAppCloudMessage(user.whatsappNumber, msg);
+    const waResult = await sendWhatsAppCloudMessage(user.whatsappNumber, msg, [user.accountName, summaryInline]);
     const webhookResult = await sendWebhookAlert({
       userId: user.id,
       accountName: user.accountName,
@@ -423,10 +459,22 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true, installs: store.metrics.installs });
   }
 
-  if (pathname === '/api/alerts/sweep' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
+  if (pathname === '/api/alerts/sweep' && (req.method === 'POST' || req.method === 'GET')) {
+    const body = req.method === 'POST' ? await readBody(req).catch(() => ({})) : {};
     const result = await runScheduledExpirySweep(body.userId || null);
     return sendJson(res, 200, { ok: true, ...result });
+  }
+
+  if (pathname === '/api/whatsapp/test' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const to = normalizeWhatsappDigits(body.to || '');
+    if (!to) return sendJson(res, 400, { ok: false, error: 'Valid WhatsApp number required in "to"' });
+    const result = await sendWhatsAppCloudMessage(
+      to,
+      body.message || '✅ ShelfGuard test alert: Your WhatsApp expiry notifications are connected!',
+      [body.accountName || 'ShelfGuard', 'Test Expiry Alert Connected']
+    );
+    return sendJson(res, result.sent ? 200 : 400, { ok: result.sent, ...result });
   }
 
   const mappedPath = pathname === '/' ? 'index.html' : pathname === '/admin' ? 'admin.html' : pathname;
