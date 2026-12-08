@@ -419,31 +419,6 @@
     openModal('accountModal');
   }
 
-  function enterDemoAccount(type) {
-    const demoId = type === 'shop' ? 'demo_shop_user' : 'demo_home_user';
-    let user = store.users.find((u) => u.id === demoId);
-    if (!user) {
-      user = normalizeUser({
-        id: demoId,
-        type,
-        accountName: type === 'shop' ? 'Demo Green Mart' : 'Demo Home Kitchen',
-        whatsappNumber: type === 'shop' ? '919999900002' : '919999900001',
-        pin: '1234',
-        defaultReminderDays: type === 'shop' ? 15 : 3,
-        alertTime: '00:00',
-      });
-      store.users.push(user);
-    }
-    store.activeUserId = user.id;
-    if (user.items.length === 0) {
-      seedDemoItemsForUser(user);
-    }
-    saveStore();
-    render();
-    runAutoExpiryEngine();
-    showToast(`Logged into ${user.accountName} (PIN: 1234)`);
-  }
-
   // ---------- Item Classification ----------
   function getItemStatus(item) {
     const acct = getActiveAccount();
@@ -491,15 +466,20 @@
     let soonCount = 0;
     let expiredCount = 0;
     let safeCount = 0;
+    let soonValue = 0;
+    let expiredValue = 0;
     const urgentItems = [];
 
     for (const item of acct.items) {
       const st = getItemStatus(item);
+      const val = Number(item.price || 0) * Number(item.qty || 1);
       if (st.key === 'expired') {
         expiredCount++;
+        expiredValue += val;
         urgentItems.push({ item, st });
       } else if (st.key === 'soon') {
         soonCount++;
+        soonValue += val;
         urgentItems.push({ item, st });
       } else {
         safeCount++;
@@ -514,6 +494,8 @@
     $('statExpired').textContent = String(expiredCount);
     $('statSafe').textContent = String(safeCount);
     $('statSaved').textContent = `₹${savedValue}`;
+    $('statSoonHint').textContent = soonValue > 0 ? `Within ${defaultDays}d • ₹${soonValue} risk` : `Within ${defaultDays} days`;
+    $('statExpiredHint').textContent = expiredValue > 0 ? `₹${expiredValue} loss risk` : 'Needs attention';
     $('statSavedCount').textContent = `${acct.history.length} items completed`;
     $('alertCountBadge').textContent = String(soonCount + expiredCount);
 
@@ -905,12 +887,42 @@
     syncMobileNavActive();
   }
 
+  function getKnownProductMap(acct) {
+    const map = new Map();
+    for (const item of [...(acct?.items || []), ...(acct?.history || [])]) {
+      const name = String(item.name || '').trim();
+      if (!name) continue;
+      if (!map.has(name.toLowerCase())) {
+        map.set(name.toLowerCase(), {
+          name,
+          category: item.category || 'Groceries',
+          price: item.price ?? '',
+        });
+      }
+    }
+    return map;
+  }
+
+  function refreshNameHistoryDatalist(acct) {
+    const listEl = $('itemNameHistory');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    const map = getKnownProductMap(acct);
+    for (const entry of map.values()) {
+      const opt = document.createElement('option');
+      opt.value = entry.name;
+      listEl.appendChild(opt);
+    }
+  }
+
   function openItemModal(prefill = null) {
     const acct = getActiveAccount();
     const isEdit = Boolean(prefill && prefill.id);
     const allowAutoExpiry = isEdit || Boolean(prefill && prefill.fromScanExpiry);
     const showBarcodeHint = Boolean(prefill && prefill.needsManualExpiry);
+    refreshNameHistoryDatalist(acct);
     $('itemModalTitle').textContent = isEdit ? '✏️ Edit Item' : `➕ Add Item (${acct.accountName})`;
+    $('btnSaveAndNext').classList.toggle('hidden', isEdit);
     $('fieldId').value = isEdit ? prefill.id : '';
     $('fieldCode').value = prefill?.code || '';
     $('fieldName').value = prefill?.name || '';
@@ -2277,128 +2289,6 @@
     }, 4500);
   }
 
-  // ---------- Demo Data ----------
-  function seedDemoItemsForUser(user) {
-    const today = todayLocal();
-    const now = Date.now();
-    const uid = (n) => (crypto.randomUUID ? crypto.randomUUID() : `${now}_${n}`);
-
-    user.items =
-      user.type === 'shop'
-        ? [
-            {
-              id: uid(1),
-              createdAt: now - 1000,
-              code: 'SG|Fresh Milk 1L (Crate)|Dairy|2|12|54',
-              name: 'Fresh Milk 1L (Crate)',
-              category: 'Dairy',
-              expiryDate: formatDateInput(addDays(today, 2)),
-              qty: 12,
-              price: 54,
-              remindDays: 15,
-              batch: 'D-102',
-              rack: 'Chiller 1',
-              notes: 'Prioritize front display',
-            },
-            {
-              id: uid(2),
-              createdAt: now - 2000,
-              code: 'SG|Paracetamol 650mg Box|Medicines|10|5|34',
-              name: 'Paracetamol 650mg Box',
-              category: 'Medicines',
-              expiryDate: formatDateInput(addDays(today, 10)),
-              qty: 5,
-              price: 34,
-              remindDays: 15,
-              batch: 'M-88',
-              rack: 'Counter B',
-              notes: 'Near-expiry clearance eligible',
-            },
-            {
-              id: uid(3),
-              createdAt: now - 3000,
-              code: '8901058851595',
-              name: 'Instant Noodles Case',
-              category: 'Groceries',
-              expiryDate: formatDateInput(addDays(today, 60)),
-              qty: 20,
-              price: 14,
-              remindDays: 15,
-              batch: 'G-401',
-              rack: 'Aisle 2 - Shelf B',
-              notes: '',
-            },
-          ]
-        : [
-            {
-              id: uid(1),
-              createdAt: now - 1000,
-              code: 'SG|Fresh Milk 1L|Dairy|1|2|54',
-              name: 'Fresh Milk 1L',
-              category: 'Dairy',
-              expiryDate: formatDateInput(addDays(today, 1)),
-              qty: 2,
-              price: 54,
-              remindDays: 3,
-              batch: '',
-              rack: '',
-              notes: 'Top fridge shelf',
-            },
-            {
-              id: uid(2),
-              createdAt: now - 2000,
-              code: 'SG|Paracetamol 650mg Strip|Medicines|5|1|34',
-              name: 'Paracetamol 650mg Strip',
-              category: 'Medicines',
-              expiryDate: formatDateInput(addDays(today, 5)),
-              qty: 1,
-              price: 34,
-              remindDays: 7,
-              batch: '',
-              rack: '',
-              notes: 'First aid kit',
-            },
-            {
-              id: uid(3),
-              createdAt: now - 3000,
-              code: '8901058851595',
-              name: 'Instant Noodles (Pack of 4)',
-              category: 'Groceries',
-              expiryDate: formatDateInput(addDays(today, 45)),
-              qty: 4,
-              price: 56,
-              remindDays: 7,
-              batch: '',
-              rack: '',
-              notes: 'Pantry',
-            },
-            {
-              id: uid(4),
-              createdAt: now - 4000,
-              code: 'SG|Fresh Paneer 200g|Dairy|-1|1|95',
-              name: 'Fresh Paneer 200g',
-              category: 'Dairy',
-              expiryDate: formatDateInput(addDays(today, -1)),
-              qty: 1,
-              price: 95,
-              remindDays: 2,
-              batch: '',
-              rack: '',
-              notes: 'Check freshness before use',
-            },
-          ];
-  }
-
-  function loadDemoItems() {
-    const acct = getActiveAccount();
-    if (!acct) return;
-    seedDemoItemsForUser(acct);
-    saveStore();
-    render();
-    runAutoExpiryEngine();
-    showToast(`Loaded ${acct.items.length} demo items into ${acct.accountName}!`);
-  }
-
   // ---------- Export / Import ----------
   function downloadFile(filename, content, type) {
     const blob = new Blob([content], { type });
@@ -2634,8 +2524,15 @@
       showToast(`Welcome back, ${match.accountName}!`);
     });
 
-    $('btnDemoHome').addEventListener('click', () => enterDemoAccount('home'));
-    $('btnDemoShop').addEventListener('click', () => enterDemoAccount('shop'));
+    document.querySelectorAll('[data-toggle-pin]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = $(btn.dataset.togglePin);
+        if (!input) return;
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        btn.classList.toggle('is-shown', show);
+      });
+    });
 
     $('btnForgotLoginPin').addEventListener('click', () => {
       $('loginForgotPanel').classList.toggle('hidden');
@@ -2731,7 +2628,7 @@
     $('btnOpenScanner').addEventListener('click', () => openModal('scannerModal'));
     $('btnEmptyScan').addEventListener('click', () => openModal('scannerModal'));
     $('btnOpenAdd').addEventListener('click', () => openItemModal());
-    $('btnLoadSamples').addEventListener('click', loadDemoItems);
+    $('btnEmptyAdd').addEventListener('click', () => openItemModal());
     $('btnBulkClearExpired').addEventListener('click', clearAllExpired);
 
     $('btnOpenSticker').addEventListener('click', () => {
@@ -2837,10 +2734,6 @@
     $('btnStopCamera').addEventListener('click', stopCamera);
     $('qrImageInput').addEventListener('change', (e) => scanUploadedImage(e.target.files[0]));
     $('btnUseCode').addEventListener('click', () => handleDecodedPayload($('manualCodeInput').value));
-    document.querySelectorAll('[data-preset]').forEach((chip) => {
-      chip.addEventListener('click', () => handleDecodedPayload(chip.dataset.preset));
-    });
-
     // Quick Date Chips
     document.querySelectorAll('[data-days]').forEach((chip) => {
       chip.addEventListener('click', () => {
@@ -2848,9 +2741,19 @@
       });
     });
 
-    // Save Item Form
-    $('itemForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
+    // Smart product autocomplete from previous entries (never auto-fills expiry)
+    $('fieldName').addEventListener('change', () => {
+      if ($('fieldId').value.trim()) return;
+      const acct = getActiveAccount();
+      const match = getKnownProductMap(acct).get($('fieldName').value.trim().toLowerCase());
+      if (match) {
+        if (match.category) $('fieldCategory').value = match.category;
+        if (match.price !== '' && !$('fieldPrice').value) $('fieldPrice').value = match.price;
+      }
+    });
+
+    async function handleSaveItem(keepOpenForNext = false) {
+      if (!$('itemForm').reportValidity()) return;
       if (!$('fieldExpiry').value) {
         showToast('Expiry date is required.');
         $('fieldExpiry').focus();
@@ -2891,11 +2794,35 @@
       }
 
       await saveStore();
-      closeModal('itemModal');
       render();
       runAutoExpiryEngine();
-      showToast(`"${itemData.name}" saved to ${acct.accountName}!`);
+
+      if (keepOpenForNext && !id) {
+        refreshNameHistoryDatalist(acct);
+        $('fieldId').value = '';
+        $('fieldCode').value = '';
+        $('fieldName').value = '';
+        $('fieldExpiry').value = '';
+        $('fieldQty').value = 1;
+        $('fieldPrice').value = '';
+        $('fieldBatch').value = '';
+        $('fieldRack').value = '';
+        $('fieldNotes').value = '';
+        $('expiryScanHint').classList.add('hidden');
+        $('fieldName').focus();
+        showToast(`"${itemData.name}" saved! Add next item.`);
+      } else {
+        closeModal('itemModal');
+        showToast(`"${itemData.name}" saved to ${acct.accountName}!`);
+      }
+    }
+
+    // Save Item Form
+    $('itemForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await handleSaveItem(false);
     });
+    $('btnSaveAndNext').addEventListener('click', () => handleSaveItem(true));
 
     // Sticker Inputs
     ['stkName', 'stkCategory', 'stkDays', 'stkPrice'].forEach((id) => {

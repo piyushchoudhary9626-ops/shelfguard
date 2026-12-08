@@ -1561,6 +1561,35 @@ body {
   transform: none;
 }
 
+.pin-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pin-input-wrap input {
+  width: 100%;
+  padding-right: 40px;
+}
+
+.pin-eye-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 0.95rem;
+  padding: 4px;
+  line-height: 1;
+  opacity: 0.65;
+}
+
+.pin-eye-btn.is-shown {
+  opacity: 1;
+}
+
 .wa-share-notice {
   background: #fffbeb;
   border: 1px solid #fde68a;
