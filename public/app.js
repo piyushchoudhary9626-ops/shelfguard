@@ -949,21 +949,69 @@
     }, 50);
   }
 
-  function extractExpiryFromScannedCode(code) {
-    // Support ISO date inside scanned text (e.g. EXP:2026-12-31) or GS1-128 AI (17)YYMMDD / 01<14>17YYMMDD
-    const isoMatch = code.match(/\bexp(?:iry)?[:=\s]+(\d{4}-\d{2}-\d{2})\b/i);
-    if (isoMatch) return isoMatch[1];
+  function gs1DateToIso(yyStr, mmStr, ddStr) {
+    const yy = Number(yyStr);
+    const mm = Number(mmStr);
+    if (!Number.isFinite(yy) || mm < 1 || mm > 12) return '';
+    const year = 2000 + yy;
+    const rawDay = Number(ddStr);
+    const maxDay = new Date(year, mm, 0).getDate();
+    const day = rawDay === 0 ? maxDay : rawDay;
+    if (day < 1 || day > maxDay) return '';
+    return `${year}-${String(mm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
 
-    const gs1Match = code.match(/(?:\(17\)|(?:^|\x1D)01\d{14}17)(\d{2})(\d{2})(\d{2})/);
-    if (gs1Match) {
-      const yy = Number(gs1Match[1]);
-      const mm = Number(gs1Match[2]);
-      const dd = Number(gs1Match[3]) || 28;
-      if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
-        return `20${String(yy).padStart(2, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  function parseStructuredBarcode(rawCode) {
+    const clean = String(rawCode || '')
+      .trim()
+      .replace(/^\](?:C1|d2|Q3|e0|E0)/, '');
+
+    const out = { gtin: '', expiryDate: '', batch: '', name: '', price: '' };
+
+    // 1. JSON QR payload support
+    if (clean.startsWith('{') && clean.endsWith('}')) {
+      try {
+        const obj = JSON.parse(clean);
+        if (obj && typeof obj === 'object') {
+          out.expiryDate = normalizeImportedDate(obj.expiryDate || obj.expiry || obj.exp || '');
+          out.name = String(obj.name || obj.product || '').trim();
+          out.batch = String(obj.batch || obj.lot || '').trim();
+          out.gtin = String(obj.gtin || obj.barcode || obj.code || '').trim();
+          if (obj.price !== undefined && obj.price !== '') out.price = Number(obj.price);
+          return out;
+        }
+      } catch {
+        // continue to text / GS1 patterns
       }
     }
-    return '';
+
+    // 2. GS1-128 / GS1 DataMatrix bracketed or FNC1 (\x1D) format: (01)GTIN (17)Expiry (15)BestBefore (10)Batch
+    const gtinMatch = clean.match(/(?:\(01\)|(?:^|\x1D)01)(\d{14})/);
+    if (gtinMatch) {
+      out.gtin = gtinMatch[1];
+    }
+
+    const gs1ExpMatch =
+      clean.match(/(?:\((?:17|15)\)|\x1D(?:17|15))(\d{2})(\d{2})(\d{2})/) ||
+      clean.match(/^01\d{14}(?:17|15)(\d{2})(\d{2})(\d{2})/);
+    if (gs1ExpMatch) {
+      out.expiryDate = gs1DateToIso(gs1ExpMatch[1], gs1ExpMatch[2], gs1ExpMatch[3]);
+    }
+
+    const batchMatch = clean.match(/(?:\(10\)|\x1D10)([^\x1D()]{1,24})/);
+    if (batchMatch) {
+      out.batch = batchMatch[1].trim();
+    }
+
+    // 3. Key-value text formats e.g. EXP:2026-12-31, EXP=15/12/2026, BB:15-12-2026
+    if (!out.expiryDate) {
+      const kvMatch = clean.match(/\b(?:exp(?:iry)?|ed|bb)\s*[:=\-]\s*(\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|\d{1,2}[-\/]\d{1,2}[-\/]\d{4})\b/i);
+      if (kvMatch) {
+        out.expiryDate = normalizeImportedDate(kvMatch[1]);
+      }
+    }
+
+    return out;
   }
 
   function mapOpenFoodFactsCategory(product) {
@@ -1030,34 +1078,48 @@
       return;
     }
 
-    const scannedExp = extractExpiryFromScannedCode(code);
+    const parsed = parseStructuredBarcode(code);
+    const scannedExp = parsed.expiryDate;
+    const lookupCode =
+      parsed.gtin && parsed.gtin.startsWith('0') && parsed.gtin.length === 14
+        ? parsed.gtin.slice(1)
+        : parsed.gtin || code;
+
     const acct = getActiveAccount();
-    const existing = acct.items.find((i) => i.code && i.code === code);
+    const existing = acct.items.find(
+      (i) => !scannedExp && i.code && (i.code === code || i.code === lookupCode)
+    );
     if (existing) {
       openItemModal(existing);
       showToast(`"${existing.name}" is already in your active list.`);
       return;
     }
 
-    let catalogHit = barcodeCatalog[code];
-    if (!catalogHit && /^\d{8,14}$/.test(code)) {
+    let catalogHit =
+      barcodeCatalog[code] ||
+      barcodeCatalog[parsed.gtin] ||
+      barcodeCatalog[lookupCode] ||
+      (parsed.name ? { name: parsed.name, category: 'Groceries', price: parsed.price } : null);
+
+    if (!catalogHit && /^\d{8,14}$/.test(lookupCode)) {
       showToast('Looking up barcode product name...');
-      const onlineHit = await lookupOnlineBarcode(code);
+      const onlineHit = await lookupOnlineBarcode(lookupCode);
       if (onlineHit) {
         catalogHit = onlineHit;
-        barcodeCatalog[code] = onlineHit;
+        barcodeCatalog[lookupCode] = onlineHit;
         localStorage.setItem(CATALOG_KEY, JSON.stringify(barcodeCatalog));
       }
     }
 
     if (catalogHit) {
       openItemModal({
-        code,
+        code: lookupCode,
         name: catalogHit.name,
         category: catalogHit.category,
         expiryDate: scannedExp,
         fromScanExpiry: Boolean(scannedExp),
         needsManualExpiry: !scannedExp,
+        batch: parsed.batch || '',
         qty: 1,
         price: catalogHit.price ?? '',
       });
@@ -1070,11 +1132,12 @@
     }
 
     openItemModal({
-      code,
+      code: lookupCode,
       name: '',
       expiryDate: scannedExp,
       fromScanExpiry: Boolean(scannedExp),
       needsManualExpiry: !scannedExp,
+      batch: parsed.batch || '',
     });
     showToast(
       scannedExp
