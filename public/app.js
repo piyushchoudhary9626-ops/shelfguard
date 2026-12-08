@@ -953,7 +953,7 @@
     const acct = getActiveAccount();
     const isEdit = Boolean(prefill && prefill.id);
     const allowAutoExpiry = isEdit || Boolean(prefill && prefill.fromScanExpiry);
-    const showBarcodeHint = Boolean(prefill && prefill.needsManualExpiry);
+    const showBarcodeHint = Boolean(prefill && (prefill.needsManualExpiry || prefill.manualExpiryText));
     refreshNameHistoryDatalist(acct);
     $('itemModalTitle').textContent = isEdit ? '✏️ Edit Item' : `➕ Add Item (${acct.accountName})`;
     $('btnSaveAndNext').classList.toggle('hidden', isEdit);
@@ -981,6 +981,14 @@
     }, 50);
   }
 
+  function makeIsoDate(year, month, day) {
+    if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return '';
+    if (year < 1990 || year > 2100 || month < 1 || month > 12) return '';
+    const maxDay = new Date(year, month, 0).getDate();
+    if (day < 1 || day > maxDay) return '';
+    return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+
   function gs1DateToIso(yyStr, mmStr, ddStr) {
     const yy = Number(yyStr);
     const mm = Number(mmStr);
@@ -989,8 +997,33 @@
     const rawDay = Number(ddStr);
     const maxDay = new Date(year, mm, 0).getDate();
     const day = rawDay === 0 ? maxDay : rawDay;
-    if (day < 1 || day > maxDay) return '';
-    return `${year}-${String(mm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return makeIsoDate(year, mm, day);
+  }
+
+  function parseNumericValue(raw) {
+    const cleaned = String(raw || '').replace(/[^\d.]/g, '');
+    if (!cleaned) return '';
+    const n = Number(cleaned);
+    return Number.isFinite(n) && n >= 0 ? n : '';
+  }
+
+  function extractGs1Fields(text, out) {
+    const gtinMatch = text.match(/(?:\(01\)|(?:^|\x1D)01)(\d{14})/);
+    if (gtinMatch && !out.gtin) {
+      out.gtin = gtinMatch[1];
+    }
+
+    const gs1ExpMatch =
+      text.match(/(?:\((?:17|15)\)|\x1D(?:17|15))(\d{2})(\d{2})(\d{2})/) ||
+      text.match(/^01\d{14}(?:17|15)(\d{2})(\d{2})(\d{2})/);
+    if (gs1ExpMatch && !out.expiryDate) {
+      out.expiryDate = gs1DateToIso(gs1ExpMatch[1], gs1ExpMatch[2], gs1ExpMatch[3]);
+    }
+
+    const batchMatch = text.match(/(?:\(10\)|\x1D10)([^\x1D()]{1,24})/);
+    if (batchMatch && !out.batch) {
+      out.batch = batchMatch[1].trim();
+    }
   }
 
   function parseStructuredBarcode(rawCode) {
@@ -998,88 +1031,241 @@
       .trim()
       .replace(/^\](?:C1|d2|Q3|e0|E0)/, '');
 
-    const out = { gtin: '', expiryDate: '', batch: '', name: '', price: '' };
+    const out = {
+      gtin: '',
+      expiryDate: '',
+      batch: '',
+      name: '',
+      category: '',
+      price: '',
+      qty: '',
+      notes: '',
+      isOpaqueUrl: false,
+    };
+
+    if (!clean) return out;
 
     // 1. JSON QR payload support
     if (clean.startsWith('{') && clean.endsWith('}')) {
       try {
         const obj = JSON.parse(clean);
         if (obj && typeof obj === 'object') {
-          out.expiryDate = normalizeImportedDate(obj.expiryDate || obj.expiry || obj.exp || '');
-          out.name = String(obj.name || obj.product || '').trim();
-          out.batch = String(obj.batch || obj.lot || '').trim();
-          out.gtin = String(obj.gtin || obj.barcode || obj.code || '').trim();
-          if (obj.price !== undefined && obj.price !== '') out.price = Number(obj.price);
+          out.expiryDate = normalizeImportedDate(
+            obj.expiryDate || obj.expiry || obj.exp || obj.bestBefore || obj.bb || obj.useBy || ''
+          );
+          out.name = String(obj.name || obj.product || obj.productName || obj.title || obj.item || obj.itemName || '').trim();
+          const rawCat = String(obj.category || obj.cat || '').trim();
+          if (rawCat) out.category = normalizeImportedCategory(rawCat);
+          out.batch = String(obj.batch || obj.lot || obj.batchNo || '').trim();
+          out.gtin = String(obj.gtin || obj.barcode || obj.ean || obj.code || '').trim();
+          out.price = parseNumericValue(obj.price ?? obj.mrp);
+          const q = parseNumericValue(obj.qty ?? obj.quantity);
+          if (q !== '' && q > 0) out.qty = Math.round(q);
+          out.notes = String(obj.notes || obj.note || obj.description || '').trim();
           return out;
         }
       } catch {
-        // continue to text / GS1 patterns
+        // continue to URL / GS1 / text patterns
       }
     }
 
-    // 2. GS1-128 / GS1 DataMatrix bracketed or FNC1 (\x1D) format: (01)GTIN (17)Expiry (15)BestBefore (10)Batch
-    const gtinMatch = clean.match(/(?:\(01\)|(?:^|\x1D)01)(\d{14})/);
-    if (gtinMatch) {
-      out.gtin = gtinMatch[1];
+    // 2. URL QR & GS1 Digital Link URL support (e.g. https://id.gs1.org/01/0890.../17/261231/10/B12?name=...)
+    if (/^(?:https?|upi|mailto|tel):/i.test(clean)) {
+      if (!/^https?:/i.test(clean)) {
+        out.isOpaqueUrl = true;
+        out.notes = clean;
+        return out;
+      }
+      try {
+        const u = new URL(clean);
+        const segs = u.pathname.split('/').filter(Boolean).map((s) => decodeURIComponent(s));
+        for (let i = 0; i < segs.length - 1; i++) {
+          const ai = segs[i];
+          const val = segs[i + 1];
+          if (ai === '01' && /^\d{8,14}$/.test(val) && !out.gtin) {
+            out.gtin = val;
+            i++;
+          } else if ((ai === '17' || ai === '15') && /^\d{6}$/.test(val) && !out.expiryDate) {
+            out.expiryDate = gs1DateToIso(val.slice(0, 2), val.slice(2, 4), val.slice(4, 6));
+            i++;
+          } else if (ai === '10' && val && !out.batch) {
+            out.batch = val.slice(0, 24);
+            i++;
+          }
+        }
+
+        for (const [rawKey, rawVal] of u.searchParams.entries()) {
+          const k = rawKey.trim().toLowerCase();
+          const v = rawVal.trim();
+          if (!v) continue;
+          if ((k === 'name' || k === 'product' || k === 'productname' || k === 'title' || k === 'item') && !out.name) {
+            out.name = v;
+          } else if ((k === 'cat' || k === 'category') && !out.category) {
+            out.category = normalizeImportedCategory(v);
+          } else if ((k === 'exp' || k === 'expiry' || k === 'expirydate' || k === 'expiry_date' || k === 'bb' || k === 'bestbefore' || k === 'useby') && !out.expiryDate) {
+            out.expiryDate = normalizeImportedDate(v);
+          } else if ((k === '17' || k === '15') && /^\d{6}$/.test(v) && !out.expiryDate) {
+            out.expiryDate = gs1DateToIso(v.slice(0, 2), v.slice(2, 4), v.slice(4, 6));
+          } else if ((k === '01' || k === 'gtin' || k === 'ean' || k === 'barcode' || k === 'code') && !out.gtin) {
+            out.gtin = v;
+          } else if ((k === 'batch' || k === 'lot' || k === '10') && !out.batch) {
+            out.batch = v;
+          } else if ((k === 'price' || k === 'mrp' || k === 'rate') && out.price === '') {
+            out.price = parseNumericValue(v);
+          } else if ((k === 'qty' || k === 'quantity') && out.qty === '') {
+            const q = parseNumericValue(v);
+            if (q !== '' && q > 0) out.qty = Math.round(q);
+          }
+        }
+
+        if (!out.name && !out.gtin && !out.expiryDate && !out.batch) {
+          out.isOpaqueUrl = true;
+          out.notes = clean;
+        }
+        return out;
+      } catch {
+        out.isOpaqueUrl = true;
+        out.notes = clean;
+        return out;
+      }
     }
 
-    const gs1ExpMatch =
-      clean.match(/(?:\((?:17|15)\)|\x1D(?:17|15))(\d{2})(\d{2})(\d{2})/) ||
-      clean.match(/^01\d{14}(?:17|15)(\d{2})(\d{2})(\d{2})/);
-    if (gs1ExpMatch) {
-      out.expiryDate = gs1DateToIso(gs1ExpMatch[1], gs1ExpMatch[2], gs1ExpMatch[3]);
+    // 3. GS1-128 / GS1 DataMatrix bracketed or FNC1 (\x1D) format
+    extractGs1Fields(clean, out);
+
+    // 4. Multi-line / structured key-value QR text (Name:, Product:, Exp:, MRP:, Batch:, Category:, Qty:, Barcode:)
+    const segments = clean
+      .split(/[\r\n;|]+|,\s*(?=(?:name|product|item|title|cat(?:egory)?|exp(?:iry)?|best\s*before|bb|use\s*by|ed|batch|lot|mrp|price|rate|qty|quantity|barcode|gtin|ean)\s*[:=])/i)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const seg of segments) {
+      const kv = seg.match(/^([a-zA-Z][a-zA-Z0-9 _.-]{1,24})\s*[:=]\s*(.+)$/);
+      if (!kv) continue;
+      const k = kv[1].trim().toLowerCase().replace(/\s+/g, ' ');
+      const v = kv[2].trim();
+      if (!v) continue;
+
+      if ((k === 'name' || k === 'product' || k === 'product name' || k === 'item' || k === 'item name' || k === 'title') && !out.name) {
+        out.name = v;
+      } else if ((k === 'category' || k === 'cat' || k === 'type') && !out.category) {
+        out.category = normalizeImportedCategory(v);
+      } else if ((k === 'expiry' || k === 'expiry date' || k === 'exp' || k === 'exp date' || k === 'ed' || k === 'bb' || k === 'best before' || k === 'use by') && !out.expiryDate) {
+        out.expiryDate = normalizeImportedDate(v);
+      } else if ((k === 'batch' || k === 'batch no' || k === 'lot' || k === 'lot no') && !out.batch) {
+        out.batch = v;
+      } else if ((k === 'price' || k === 'mrp' || k === 'rate') && out.price === '') {
+        out.price = parseNumericValue(v);
+      } else if ((k === 'qty' || k === 'quantity') && out.qty === '') {
+        const q = parseNumericValue(v);
+        if (q !== '' && q > 0) out.qty = Math.round(q);
+      } else if ((k === 'barcode' || k === 'gtin' || k === 'ean' || k === 'code') && !out.gtin) {
+        out.gtin = v;
+      }
     }
 
-    const batchMatch = clean.match(/(?:\(10\)|\x1D10)([^\x1D()]{1,24})/);
-    if (batchMatch) {
-      out.batch = batchMatch[1].trim();
-    }
-
-    // 3. Key-value text formats e.g. EXP:2026-12-31, EXP=15/12/2026, BB:15-12-2026
+    // 5. Inline expiry pattern e.g. EXP:2026-12-31, BB:12/2026, EXP 20 Dec 2026
+    const expRegex = /\b(?:exp(?:iry)?(?:\s*date)?|best\s*before|use\s*by|ed|bb)\s*[:=\-]?\s*(\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4}|\d{1,2}[-\/]\d{4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{2,4}|[A-Za-z]{3,9}[-\s]\d{4})\b/i;
     if (!out.expiryDate) {
-      const kvMatch = clean.match(/\b(?:exp(?:iry)?|ed|bb)\s*[:=\-]\s*(\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|\d{1,2}[-\/]\d{1,2}[-\/]\d{4})\b/i);
+      const kvMatch = clean.match(expRegex);
       if (kvMatch) {
         out.expiryDate = normalizeImportedDate(kvMatch[1]);
+      }
+    }
+
+    // 6. Plain human-readable QR text (e.g. "Amul Taaza 1L EXP 20/12/2026 MRP 54")
+    if (!out.name && !/^\d+$/.test(clean) && !out.gtin) {
+      const priceInline = clean.match(/\b(?:mrp|price|rs\.?|inr)\s*[:=\-]?\s*₹?\s*(\d+(?:\.\d{1,2})?)\b/i) || clean.match(/₹\s*(\d+(?:\.\d{1,2})?)/);
+      if (priceInline && out.price === '') {
+        out.price = parseNumericValue(priceInline[1]);
+      }
+      const batchInline = clean.match(/\b(?:batch|lot)(?:\s*no)?\s*[:=\-]?\s*([A-Za-z0-9/_-]{2,20})\b/i);
+      if (batchInline && !out.batch) {
+        out.batch = batchInline[1];
+      }
+
+      const stripped = clean
+        .replace(expRegex, ' ')
+        .replace(/\b(?:mfg|pkd|packed)(?:\s*date)?\s*[:=\-]?\s*[A-Za-z0-9\/-]+/gi, ' ')
+        .replace(/\b(?:mrp|price|rs\.?|inr)\s*[:=\-]?\s*₹?\s*\d+(?:\.\d{1,2})?/gi, ' ')
+        .replace(/₹\s*\d+(?:\.\d{1,2})?/g, ' ')
+        .replace(/\b(?:batch|lot)(?:\s*no)?\s*[:=\-]?\s*[A-Za-z0-9/_-]+/gi, ' ')
+        .replace(/[|;,]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (stripped.length >= 2 && /[A-Za-z]{2,}/.test(stripped) && !/^(true|false|ok|test)$/i.test(stripped)) {
+        out.name = stripped.slice(0, 90);
       }
     }
 
     return out;
   }
 
-  function mapOpenFoodFactsCategory(product) {
+  function mapOpenFoodFactsCategory(product, defaultCat = 'Groceries') {
     const tags = `${(product?.categories_tags || []).join(' ')} ${product?.categories || ''}`.toLowerCase();
     if (/dairy|milk|cheese|paneer|yogurt|curd|butter/.test(tags)) return 'Dairy';
     if (/bread|biscuit|bakery|cookie|cake|snack|chips|namkeen/.test(tags)) return 'Bakery';
     if (/beverage|drink|juice|tea|coffee|soda|water/.test(tags)) return 'Beverages';
     if (/fruit|vegetable|produce/.test(tags)) return 'Fruits & Veg';
-    if (/cosmetic|soap|shampoo|cream|lotion|oil|beauty/.test(tags)) return 'Cosmetics';
-    if (/medicine|pharma|tablet|syrup|supplement/.test(tags)) return 'Medicines';
-    return 'Groceries';
+    if (/cosmetic|soap|shampoo|cream|lotion|oil|beauty|skin|hair|deodorant/.test(tags)) return 'Cosmetics';
+    if (/medicine|pharma|tablet|syrup|supplement|vitamin/.test(tags)) return 'Medicines';
+    return defaultCat;
   }
 
-  async function lookupOnlineBarcode(code) {
-    if (!/^\d{8,14}$/.test(code) || !navigator.onLine) return null;
+  function extractOpenFactsProduct(data, fallbackCategory = 'Groceries') {
+    const prod = data && data.status === 1 ? data.product : null;
+    if (!prod) return null;
+    const rawName = String(prod.product_name || prod.product_name_en || prod.generic_name || '').trim();
+    const rawBrand = String(prod.brands || '')
+      .split(',')[0]
+      .trim();
+    let name = rawName;
+    if (rawBrand && rawName && !rawName.toLowerCase().includes(rawBrand.toLowerCase())) {
+      name = `${rawBrand} ${rawName}`.trim();
+    } else if (!name && rawBrand) {
+      name = rawBrand;
+    }
+    if (!name) return null;
+    return {
+      name: name.slice(0, 90),
+      category: mapOpenFoodFactsCategory(prod, fallbackCategory),
+      price: '',
+    };
+  }
+
+  async function fetchOpenFactsJson(baseHost, code, timeoutMs = 4500) {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 2500);
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json`, {
+      const res = await fetch(`https://${baseHost}/api/v2/product/${encodeURIComponent(code)}.json`, {
         signal: ctrl.signal,
       });
       if (!res.ok) return null;
-      const data = await res.json();
-      const prod = data && data.status === 1 ? data.product : null;
-      const name = String(prod?.product_name || prod?.generic_name || '').trim();
-      if (!name) return null;
-      return {
-        name,
-        category: mapOpenFoodFactsCategory(prod),
-        price: '',
-      };
+      return await res.json();
     } catch {
       return null;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async function lookupOnlineBarcode(code) {
+    if (!/^\d{8,14}$/.test(code) || !navigator.onLine) return null;
+    const offData = await fetchOpenFactsJson('world.openfoodfacts.org', code, 4500);
+    const offHit = extractOpenFactsProduct(offData, 'Groceries');
+    if (offHit) return offHit;
+
+    // Fallback for personal care / cosmetics & general household goods
+    const [beautyData, generalData] = await Promise.all([
+      fetchOpenFactsJson('world.openbeautyfacts.org', code, 4000),
+      fetchOpenFactsJson('world.openproductsfacts.org', code, 4000),
+    ]);
+    return (
+      extractOpenFactsProduct(beautyData, 'Cosmetics') ||
+      extractOpenFactsProduct(generalData, 'Groceries') ||
+      null
+    );
   }
 
   // ---------- QR / Barcode Parsing & Scanning ----------
@@ -1127,11 +1313,25 @@
       return;
     }
 
+    const historyMatch = [...(acct.items || []), ...(acct.history || [])].find(
+      (i) => i.code && (i.code === code || i.code === lookupCode || (parsed.gtin && i.code === parsed.gtin))
+    );
+
     let catalogHit =
       barcodeCatalog[code] ||
       barcodeCatalog[parsed.gtin] ||
       barcodeCatalog[lookupCode] ||
-      (parsed.name ? { name: parsed.name, category: 'Groceries', price: parsed.price } : null);
+      (historyMatch
+        ? { name: historyMatch.name, category: historyMatch.category || 'Groceries', price: historyMatch.price ?? '' }
+        : null);
+
+    if (!catalogHit && parsed.name) {
+      catalogHit = {
+        name: parsed.name,
+        category: parsed.category || 'Groceries',
+        price: parsed.price ?? '',
+      };
+    }
 
     if (!catalogHit && /^\d{8,14}$/.test(lookupCode)) {
       showToast('Looking up barcode product name...');
@@ -1143,39 +1343,44 @@
       }
     }
 
-    if (catalogHit) {
-      openItemModal({
-        code: lookupCode,
-        name: catalogHit.name,
-        category: catalogHit.category,
-        expiryDate: scannedExp,
-        fromScanExpiry: Boolean(scannedExp),
-        needsManualExpiry: !scannedExp,
-        batch: parsed.batch || '',
-        qty: 1,
-        price: catalogHit.price ?? '',
-      });
-      showToast(
-        scannedExp
-          ? `Barcode matched: ${catalogHit.name} (expiry read from barcode).`
-          : `Barcode matched: ${catalogHit.name}. Enter expiry date from the pack.`
-      );
-      return;
+    const resolvedName = parsed.name || catalogHit?.name || '';
+    const resolvedCategory = parsed.category || catalogHit?.category || 'Groceries';
+    const resolvedPrice = parsed.price !== '' ? parsed.price : (catalogHit?.price ?? '');
+    const resolvedQty = parsed.qty || 1;
+    const displayCode = parsed.isOpaqueUrl ? '' : lookupCode;
+
+    let manualHint = '';
+    let toastMsg = '';
+    if (parsed.isOpaqueUrl && !resolvedName && !scannedExp) {
+      manualHint = "This QR only contains a website link — the pack didn't encode product name or expiry inside it. Enter them manually once.";
+      toastMsg = 'Website link QR scanned — product name & expiry not inside QR. Enter manually.';
+    } else if (resolvedName && scannedExp) {
+      toastMsg = `Auto-filled from scan: ${resolvedName} (name & expiry ready).`;
+    } else if (resolvedName && !scannedExp) {
+      manualHint = `Found "${resolvedName}". This barcode/QR didn't carry an expiry date — enter the date printed on the pack.`;
+      toastMsg = `Matched: ${resolvedName}. Enter expiry date from pack.`;
+    } else if (!resolvedName && scannedExp) {
+      manualHint = 'Expiry date read from code! Enter the product name once so ShelfGuard remembers it next time.';
+      toastMsg = 'Expiry date read from barcode! Enter product name.';
+    } else {
+      manualHint = 'Product details were not embedded in this code/database yet. Enter Name & Expiry once — ShelfGuard will remember it next time.';
+      toastMsg = 'Code scanned! Enter product name and expiry date.';
     }
 
     openItemModal({
-      code: lookupCode,
-      name: '',
+      code: displayCode,
+      name: resolvedName,
+      category: resolvedCategory,
       expiryDate: scannedExp,
       fromScanExpiry: Boolean(scannedExp),
       needsManualExpiry: !scannedExp,
+      manualExpiryText: manualHint,
       batch: parsed.batch || '',
+      qty: resolvedQty,
+      price: resolvedPrice,
+      notes: parsed.notes || '',
     });
-    showToast(
-      scannedExp
-        ? 'Barcode scanned with expiry date! Enter item name.'
-        : 'Barcode scanned! Enter item name and expiry date.'
-    );
+    showToast(toastMsg);
   }
 
   function resetScannerUi(statusMessage = 'Ready to scan a QR code or product barcode.') {
@@ -3032,15 +3237,45 @@
   function normalizeImportedDate(raw) {
     const s = String(raw || '').trim();
     if (!s) return '';
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
 
-    const dmy = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
-    if (dmy) {
-      return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const ymd = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/);
+    if (ymd) {
+      return makeIsoDate(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]));
     }
-    const ymdSlash = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
-    if (ymdSlash) {
-      return `${ymdSlash[1]}-${ymdSlash[2].padStart(2, '0')}-${ymdSlash[3].padStart(2, '0')}`;
+    const ymdCompact = s.match(/^((?:19|20)\d{2})(\d{2})(\d{2})$/);
+    if (ymdCompact) {
+      return makeIsoDate(Number(ymdCompact[1]), Number(ymdCompact[2]), Number(ymdCompact[3]));
+    }
+    const dmy = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})$/);
+    if (dmy) {
+      const y = dmy[3].length === 2 ? 2000 + Number(dmy[3]) : Number(dmy[3]);
+      return makeIsoDate(y, Number(dmy[2]), Number(dmy[1]));
+    }
+    const mmyyyy = s.match(/^(\d{1,2})[-\/](\d{4})$/);
+    if (mmyyyy) {
+      const yr = Number(mmyyyy[2]);
+      const mo = Number(mmyyyy[1]);
+      if (mo >= 1 && mo <= 12) {
+        return makeIsoDate(yr, mo, new Date(yr, mo, 0).getDate());
+      }
+    }
+    const MONTHS = {
+      jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3,
+      apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7,
+      aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10,
+      nov: 11, november: 11, dec: 12, december: 12,
+    };
+    const dMonY = s.match(/^(\d{1,2})[-\s]+([A-Za-z]{3,9})[-\s]+(\d{2,4})$/);
+    if (dMonY) {
+      const mo = MONTHS[dMonY[2].toLowerCase()];
+      const y = dMonY[3].length === 2 ? 2000 + Number(dMonY[3]) : Number(dMonY[3]);
+      if (mo) return makeIsoDate(y, mo, Number(dMonY[1]));
+    }
+    const monY = s.match(/^([A-Za-z]{3,9})[-\s]+(\d{4})$/);
+    if (monY) {
+      const mo = MONTHS[monY[1].toLowerCase()];
+      const yr = Number(monY[2]);
+      if (mo) return makeIsoDate(yr, mo, new Date(yr, mo, 0).getDate());
     }
     if (/^\d+(\.\d+)?$/.test(s)) {
       const num = Number(s);
