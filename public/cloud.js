@@ -108,5 +108,37 @@
       const newHash = await sha256Hex(newPasscode);
       return rpc('sg_admin_set_passcode', { p_old_hash: oldHash, p_new_hash: newHash });
     },
+    uploadReportXlsx: async (filename, bytes) => {
+      const { url, key } = getConfig();
+      if (!url || !key) return { ok: false, error: 'NOT_CONFIGURED' };
+      const safeName = `${Date.now()}-${String(filename || 'report.xlsx').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const uploadUrl = `${url}/storage/v1/object/shelfguard-reports/${safeName}`;
+      const headers = {
+        apikey: key,
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'x-upsert': 'true',
+      };
+      if (key.startsWith('eyJ')) {
+        headers.Authorization = `Bearer ${key}`;
+      }
+      try {
+        const res = await fetch(uploadUrl, {
+          method: 'POST',
+          headers,
+          body: bytes,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, error: data?.message || `HTTP_${res.status}` };
+        }
+        return {
+          ok: true,
+          publicUrl: `${url}/storage/v1/object/public/shelfguard-reports/${safeName}`,
+          filename: safeName,
+        };
+      } catch (err) {
+        return { ok: false, error: err?.message || 'UPLOAD_FAILED' };
+      }
+    },
   };
 })();

@@ -888,8 +888,14 @@
   function openModal(id) {
     const el = $(id);
     el.classList.remove('hidden');
-    const card = el.querySelector('.modal-card');
-    if (card) card.scrollTop = 0;
+    const resetScroll = () => {
+      const card = el.querySelector('.modal-card');
+      const body = el.querySelector('.modal-body');
+      if (card) card.scrollTop = 0;
+      if (body) body.scrollTop = 0;
+    };
+    resetScroll();
+    requestAnimationFrame(resetScroll);
     syncMobileNavActive();
   }
 
@@ -2049,7 +2055,7 @@
     const { bytes, sheetCount } = buildMultiSheetXlsx(acct, entries, filterMeta, statuses);
     const filename = `shelfguard-${acct.type}-report-${formatDateInput(todayLocal())}.xlsx`;
     const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-    return { acct, entries, bytes, sheetCount, filename, mime };
+    return { acct, entries, statuses, bytes, sheetCount, filename, mime };
   }
 
   function buildFilteredCsvString(acct, entries) {
@@ -2107,7 +2113,35 @@
 
     const notice = $('waShareNotice');
     if (notice) notice.classList.add('hidden');
+    const btn = $('btnShareExcelWhatsapp');
+    const originalBtnText = btn ? btn.textContent : '';
 
+    // 1. Upload .xlsx to public cloud storage and open WhatsApp contact picker with a real clickable .xlsx download link
+    if (cloudEnabled() && window.ShelfGuardCloud?.uploadReportXlsx) {
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Preparing clickable Excel link...';
+      }
+      try {
+        const up = await window.ShelfGuardCloud.uploadReportXlsx(payload.filename, payload.bytes);
+        if (up.ok && up.publicUrl) {
+          const stSet = new Set(payload.statuses || []);
+          const sheetList = ['Overview', ...EXPORT_STATUS_TABS.filter((t) => stSet.has(t.key)).map((t) => t.label)].join(', ');
+          const msg = `*ShelfGuard Excel Report — ${payload.acct.accountName}*\nItems: ${payload.entries.length}\nSheets: ${sheetList}\n\nDownload Excel (.xlsx):\n${up.publicUrl}`;
+          closeModal('shareListModal');
+          window.open(buildWhatsAppUrl(msg), '_blank', 'noopener');
+          showToast('Clickable Excel (.xlsx) link opened in WhatsApp — pick your contact!');
+          return;
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = originalBtnText;
+        }
+      }
+    }
+
+    // 2. Fallback on phones / Safari that permit direct file sharing via native Share Sheet
     const xlsxFile = new File([payload.bytes], payload.filename, { type: payload.mime });
     if (navigator.share && navigator.canShare && navigator.canShare({ files: [xlsxFile] })) {
       try {
@@ -2123,7 +2157,6 @@
       }
     }
 
-    // Chromium on mobile blocks .xlsx in Web Share, but permits Excel-readable .csv files directly in WhatsApp
     const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
     const csvName = payload.filename.replace(/\.xlsx$/i, '.csv');
     const csvFile = new File([buildFilteredCsvString(payload.acct, payload.entries)], csvName, {
@@ -2143,10 +2176,9 @@
       }
     }
 
-    // Desktop browsers block websites from auto-attaching .xlsx files inside WhatsApp Web; never send fake unclickable filename text!
     if (notice) {
       notice.textContent =
-        'Desktop browsers block websites from attaching .xlsx files directly inside WhatsApp Web. Click "Download Excel (.xlsx) Locally" above, then attach that .xlsx file directly inside any WhatsApp chat.';
+        'Cloud Excel link needs Supabase storage upload permission once (or click "Download Excel (.xlsx) Locally" above and attach the file manually in WhatsApp).';
       notice.classList.remove('hidden');
     }
     showToast('Use Download Excel (.xlsx) above, then attach the file in WhatsApp.');
