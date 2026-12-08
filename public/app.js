@@ -3108,15 +3108,14 @@
       showToast(`PIN updated! You can log in now.`);
     });
 
-    $('btnLogout').addEventListener('click', () => {
+    function logoutActiveUser() {
       store.activeUserId = null;
       saveStore();
       showAuthTab('login');
       render();
       showToast('Logged out.');
-    });
+    }
 
-    $('btnSwitchAccountModal').addEventListener('click', openAccountSwitcherModal);
     $('btnModalAddAccount').addEventListener('click', () => {
       closeModal('accountModal');
       store.activeUserId = null;
@@ -3138,21 +3137,18 @@
     $('btnEmptyAdd').addEventListener('click', () => openItemModal());
     $('btnBulkClearExpired').addEventListener('click', clearAllExpired);
 
-    $('btnOpenSticker').addEventListener('click', () => {
-      renderStickerGraphic();
-      openModal('stickerModal');
-    });
     $('btnOpenExport').addEventListener('click', () => openExportModal('all'));
 
-    $('btnSettings').addEventListener('click', () => {
+    function openSettingsModal() {
       const acct = getActiveAccount();
+      if (!acct) return;
       $('setAccountNameLabel').textContent = isShopAccount() ? 'Shop / Business Name' : 'Home / Personal Name';
       $('setAccountName').value = acct.accountName || '';
       $('setDefaultRemind').value = acct.defaultReminderDays || (isShopAccount() ? 15 : 3);
       $('setAlertTime').value = acct.alertTime || '09:00';
       $('setWhatsapp').value = acct.whatsappNumber || '';
       openModal('settingsModal');
-    });
+    }
 
     document.querySelectorAll('[data-close]').forEach((btn) => {
       btn.addEventListener('click', () => closeModal(btn.dataset.close));
@@ -3182,7 +3178,7 @@
       renderStickerGraphic();
       openModal('stickerModal');
     });
-    $('mnavSettings').addEventListener('click', () => $('btnSettings').click());
+    $('mnavSettings').addEventListener('click', openSettingsModal);
 
     $('searchInput').addEventListener('input', (e) => {
       searchQuery = e.target.value;
@@ -3442,11 +3438,6 @@
 
     $('btnShareExcelWhatsapp').addEventListener('click', shareExcelOnWhatsapp);
 
-    $('btnExportExcelAll').addEventListener('click', () => {
-      closeModal('settingsModal');
-      openExportModal('all');
-    });
-
     $('btnExportCsv').addEventListener('click', exportCsv);
 
     $('btnOpenDrawer').addEventListener('click', openDrawer);
@@ -3469,12 +3460,10 @@
         } else if (action === 'sticker') {
           renderStickerGraphic();
           openModal('stickerModal');
-        } else if (action === 'alerts') {
-          openAlertsCenter();
         } else if (action === 'switch') {
           openAccountSwitcherModal();
         } else if (action === 'settings') {
-          $('btnSettings').click();
+          openSettingsModal();
         } else if (action === 'rate') {
           openRateAppModal();
         } else if (action === 'share-app') {
@@ -3487,12 +3476,7 @@
 
     $('btnDrawerLogout').addEventListener('click', () => {
       closeDrawer();
-      $('btnLogout').click();
-    });
-
-    $('btnSettingsImport').addEventListener('click', () => {
-      closeModal('settingsModal');
-      openImportModal();
+      logoutActiveUser();
     });
 
     $('btnDownloadImportTemplate').addEventListener('click', downloadImportTemplateCsv);
@@ -3576,16 +3560,6 @@
       }
       errEl.classList.add('hidden');
       executeDeleteAccount(target, { pin: enteredPin });
-    });
-
-    $('btnSettingsHelp').addEventListener('click', () => {
-      closeModal('settingsModal');
-      openModal('helpModal');
-    });
-
-    $('btnSettingsLogout').addEventListener('click', () => {
-      closeModal('settingsModal');
-      $('btnLogout').click();
     });
 
     $('btnClearAccount').addEventListener('click', () => {

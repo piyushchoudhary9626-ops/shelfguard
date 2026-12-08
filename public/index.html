@@ -180,13 +180,10 @@
       </div>
 
       <div class="topbar-actions">
-        <button type="button" class="btn btn-sm btn-outline" id="btnSwitchAccountModal">Switch</button>
-        <button type="button" class="icon-btn desktop-only-btn" id="btnHelp" title="How It Works">Help</button>
+        <button type="button" class="icon-btn" id="btnHelp" title="How ShelfGuard Works">❓ <span class="desktop-only-inline">Help</span></button>
         <button type="button" class="icon-btn" id="btnBell" title="Auto-Notification Center">
           🔔 <span class="badge" id="alertCountBadge">0</span>
         </button>
-        <button type="button" class="icon-btn" id="btnSettings" title="Account Settings">⚙️</button>
-        <button type="button" class="btn btn-sm btn-danger-outline desktop-only-btn" id="btnLogout" title="Log Out">Log Out</button>
       </div>
     </header>
 
@@ -255,9 +252,6 @@
       </button>
       <button type="button" class="btn btn-secondary btn-lg" id="btnOpenAdd">
         ➕ Add Item
-      </button>
-      <button type="button" class="btn btn-outline desktop-only-btn" id="btnOpenSticker">
-        🏷️ Create QR Sticker
       </button>
       <button type="button" class="btn btn-outline" id="btnOpenExport">
         📊 Export / Share Excel
@@ -675,7 +669,7 @@
             💬 Share Clickable Excel (.xlsx) on WhatsApp
           </button>
           <div class="wa-share-notice hidden" id="waShareNotice"></div>
-          <small class="muted-note" style="text-align:center;">Creates Overview + a separate sheet for every selected status, sorted by Product Category.</small>
+          <small class="muted-note" style="text-align:center;">Creates Overview + a separate sheet for every selected status, sorted by Product Category. <button type="button" class="link-btn" id="btnExportCsv">Download quick CSV</button></small>
         </div>
       </div>
     </div>
@@ -736,17 +730,7 @@
           <label for="setWhatsapp">WhatsApp Number (Required) *</label>
           <input type="tel" id="setWhatsapp" required placeholder="91XXXXXXXXXX" />
         </div>
-        <div class="form-group full backup-box">
-          <strong>📊 Import &amp; Export Inventory Data</strong>
-          <div class="backup-actions">
-            <button type="button" class="btn btn-outline btn-sm" id="btnSettingsImport">📥 Import Excel / CSV</button>
-            <button type="button" class="btn btn-outline btn-sm" id="btnExportExcelAll">📊 Export Excel (.xlsx)</button>
-            <button type="button" class="btn btn-outline btn-sm" id="btnExportCsv">⬇️ Export CSV</button>
-          </div>
-        </div>
         <div class="form-actions full">
-          <button type="button" class="btn btn-outline btn-sm" id="btnSettingsHelp">How It Works</button>
-          <button type="button" class="btn btn-outline btn-sm" id="btnSettingsLogout">Log Out</button>
           <button type="button" class="btn btn-danger-outline btn-sm" id="btnDeleteAccount">Delete Account</button>
           <button type="button" class="btn btn-outline btn-sm" id="btnClearAccount">Clear Items</button>
           <button type="submit" class="btn btn-primary" id="btnSaveSettings">Save Settings</button>
@@ -822,10 +806,9 @@
 
     <div class="drawer-nav">
       <button type="button" class="drawer-item" data-drawer-action="items"><span>📦</span><span>All Items</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="sticker"><span>🏷️</span><span>Create QR Sticker</span></button>
       <button type="button" class="drawer-item" data-drawer-action="import"><span>📥</span><span>Import Items (Excel / CSV)</span></button>
       <button type="button" class="drawer-item" data-drawer-action="export"><span>📊</span><span>Export / Share Excel</span></button>
-      <button type="button" class="drawer-item" data-drawer-action="sticker"><span>🏷️</span><span>Create QR Sticker</span></button>
-      <button type="button" class="drawer-item" data-drawer-action="alerts"><span>🔔</span><span>Auto-Alert Log</span></button>
       <button type="button" class="drawer-item" data-drawer-action="switch"><span>👤</span><span>Switch Account</span></button>
       <button type="button" class="drawer-item" data-drawer-action="settings"><span>⚙️</span><span>Account Settings</span></button>
 
