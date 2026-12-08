@@ -1249,129 +1249,662 @@
       .sort((a, b) => a.st.left - b.st.left);
   }
 
-  function buildExcelWorkbookHtml(acct, entries, titleLabel) {
-    let totalValue = 0;
-    const rowsHtml = entries
-      .map(({ item, st }, index) => {
-        const qty = Number(item.qty || 1);
-        const unitPrice = Number(item.price || 0);
-        const lineTotal = unitPrice * qty;
-        totalValue += lineTotal;
-        const bg = st.key === 'expired' ? '#fee2e2' : st.key === 'soon' ? '#fef3c7' : '#ecfdf5';
-        return `
-          <tr>
-            <td>${index + 1}</td>
-            <td>${escapeHtml(item.name)}</td>
-            <td>${escapeHtml(item.category)}</td>
-            <td>${escapeHtml(item.expiryDate)}</td>
-            <td style="background:${bg};font-weight:bold;">${escapeHtml(st.label)}</td>
-            <td>${st.left}</td>
-            <td>${qty}</td>
-            <td>${unitPrice || ''}</td>
-            <td>${lineTotal || ''}</td>
-            <td>${escapeHtml(item.batch || '')}</td>
-            <td>${escapeHtml(item.rack || '')}</td>
-            <td>${escapeHtml(item.code || '')}</td>
-          </tr>`;
+  function getExportEntriesForAccount(acct, selectedStatuses, dateFrom, dateTo) {
+    if (!acct) return [];
+    const wantSet = new Set(selectedStatuses || []);
+    if (wantSet.size === 0) return [];
+
+    const out = [];
+    for (const item of acct.items || []) {
+      const st = getItemStatus(item);
+      if (!wantSet.has(st.key)) continue;
+      const exp = item.expiryDate || '';
+      if (dateFrom && (!exp || exp < dateFrom)) continue;
+      if (dateTo && (!exp || exp > dateTo)) continue;
+      out.push({ item, st });
+    }
+
+    if (wantSet.has('history')) {
+      for (const h of acct.history || []) {
+        const exp = h.expiryDate || (h.closedAt ? String(h.closedAt).slice(0, 10) : '');
+        if (dateFrom && (!exp || exp < dateFrom)) continue;
+        if (dateTo && (!exp || exp > dateTo)) continue;
+        const st = {
+          key: 'history',
+          left: null,
+          label: h.outcome === 'used' ? 'Completed / Sold' : 'Removed',
+        };
+        out.push({ item: { ...h, expiryDate: exp }, st });
+      }
+    }
+
+    out.sort((a, b) => {
+      const la = a.st.left === null || a.st.left === undefined ? Number.POSITIVE_INFINITY : a.st.left;
+      const lb = b.st.left === null || b.st.left === undefined ? Number.POSITIVE_INFINITY : b.st.left;
+      if (la !== lb) return la - lb;
+      return String(a.item.name || '').localeCompare(String(b.item.name || ''));
+    });
+    return out;
+  }
+
+  function groupEntriesByCategory(entries) {
+    const map = new Map();
+    for (const entry of entries) {
+      const cat = String(entry.item.category || 'Other').trim() || 'Other';
+      if (!map.has(cat)) map.set(cat, []);
+      map.get(cat).push(entry);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }
+
+  function readExportModalFilterState() {
+    const statuses = Array.from(document.querySelectorAll('#exportStatusGroup input[type="checkbox"]:checked')).map(
+      (cb) => cb.value
+    );
+    const dateFrom = $('exportDateFrom').value || '';
+    const dateTo = $('exportDateTo').value || '';
+    return { statuses, dateFrom, dateTo };
+  }
+
+  function formatFilterBadgeText(statuses, dateFrom, dateTo) {
+    const names = {
+      expired: 'Expired',
+      soon: 'Expiring Soon',
+      safe: 'Fresh / Safe',
+      history: 'Finished',
+    };
+    const stText = statuses.map((s) => names[s] || s).join(', ') || 'None';
+    const rangeText =
+      dateFrom && dateTo
+        ? `${formatReadableDate(dateFrom)} to ${formatReadableDate(dateTo)}`
+        : dateFrom
+          ? `From ${formatReadableDate(dateFrom)}`
+          : dateTo
+            ? `Up to ${formatReadableDate(dateTo)}`
+            : 'All Dates';
+    return { stText, rangeText };
+  }
+
+  function updateExportPreview() {
+    const acct = getActiveAccount();
+    if (!acct) return;
+
+    let cExpired = 0;
+    let cSoon = 0;
+    let cSafe = 0;
+    for (const item of acct.items || []) {
+      const k = getItemStatus(item).key;
+      if (k === 'expired') cExpired++;
+      else if (k === 'soon') cSoon++;
+      else cSafe++;
+    }
+    $('expCountExpired').textContent = String(cExpired);
+    $('expCountSoon').textContent = String(cSoon);
+    $('expCountSafe').textContent = String(cSafe);
+    $('expCountHistory').textContent = String((acct.history || []).length);
+
+    const { statuses, dateFrom, dateTo } = readExportModalFilterState();
+    const matched = getExportEntriesForAccount(acct, statuses, dateFrom, dateTo);
+    const groups = groupEntriesByCategory(matched);
+
+    const summaryEl = $('shareListSummary');
+    const pillsEl = $('exportSheetsPreview');
+    pillsEl.innerHTML = '';
+
+    if (matched.length === 0) {
+      summaryEl.textContent = 'No items match the selected status & date filter.';
+      $('btnShareExcel').disabled = true;
+      $('btnShareWaText').disabled = true;
+      return;
+    }
+
+    $('btnShareExcel').disabled = false;
+    $('btnShareWaText').disabled = false;
+    summaryEl.textContent = `${matched.length} item(s) ready • ${groups.length} category Excel sheet(s) + Overview tab`;
+
+    const overviewPill = document.createElement('span');
+    overviewPill.className = 'sheet-tab-pill';
+    overviewPill.textContent = 'Overview';
+    pillsEl.appendChild(overviewPill);
+
+    for (const [cat, list] of groups) {
+      const pill = document.createElement('span');
+      pill.className = 'sheet-tab-pill';
+      pill.textContent = `${cat} (${list.length})`;
+      pillsEl.appendChild(pill);
+    }
+  }
+
+  function openExportModal(preset = 'all') {
+    const acct = getActiveAccount();
+    if (!acct) return;
+
+    const wantSet = preset === 'urgent' ? new Set(['expired', 'soon']) : new Set(['expired', 'soon', 'safe']);
+    document.querySelectorAll('#exportStatusGroup input[type="checkbox"]').forEach((cb) => {
+      cb.checked = wantSet.has(cb.value);
+    });
+    $('exportDateFrom').value = '';
+    $('exportDateTo').value = '';
+    document.querySelectorAll('[data-exp-range]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.expRange === 'all');
+    });
+
+    updateExportPreview();
+    openModal('shareListModal');
+  }
+
+  // ---------- Pure JS Multi-Sheet .xlsx Builder (OOXML + ZIP Store) ----------
+  function escapeXml(str) {
+    return String(str ?? '')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+  }
+
+  function excelColName(n) {
+    let s = '';
+    let idx = n;
+    while (idx > 0) {
+      const rem = (idx - 1) % 26;
+      s = String.fromCharCode(65 + rem) + s;
+      idx = Math.floor((idx - 1) / 26);
+    }
+    return s;
+  }
+
+  function sanitizeSheetName(raw, usedLower) {
+    let base = String(raw || 'Other')
+      .replace(/[:\\/?*\[\]]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!base) base = 'Other';
+    if (base.toLowerCase() === 'history') base = 'Finished History';
+    let candidate = base.slice(0, 31).trim() || 'Sheet';
+    let counter = 2;
+    while (usedLower.has(candidate.toLowerCase())) {
+      const suffix = ` (${counter})`;
+      candidate = `${base.slice(0, 31 - suffix.length).trim()}${suffix}`;
+      counter++;
+    }
+    usedLower.add(candidate.toLowerCase());
+    return candidate;
+  }
+
+  function buildWorksheetXml(rows, colWidths, autoFilterRef = '') {
+    const colsXml = colWidths
+      .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
+      .join('');
+
+    const rowsXml = rows
+      .map((cells, rIdx) => {
+        const rNum = rIdx + 1;
+        const cellsXml = cells
+          .map((cell, cIdx) => {
+            if (cell === null || cell === undefined) return '';
+            const ref = `${excelColName(cIdx + 1)}${rNum}`;
+            const val = typeof cell === 'object' && cell !== null && 'v' in cell ? cell.v : cell;
+            const style = typeof cell === 'object' && cell !== null && cell.s ? ` s="${cell.s}"` : '';
+            if (typeof val === 'number' && Number.isFinite(val)) {
+              return `<c r="${ref}" t="n"${style}><v>${val}</v></c>`;
+            }
+            const text = String(val ?? '');
+            if (text === '' && !style) return '';
+            return `<c r="${ref}" t="inlineStr"${style}><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`;
+          })
+          .join('');
+        return `<row r="${rNum}">${cellsXml}</row>`;
       })
       .join('');
 
-    return `<!DOCTYPE html>
-<html>
-<head><meta charset="UTF-8" /></head>
-<body>
-  <table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:12px;">
-    <tr>
-      <th colspan="12" style="background:#0f172a;color:#ffffff;font-size:14px;text-align:left;">
-        ShelfGuard — ${escapeHtml(acct.accountName)} (${escapeHtml(titleLabel)}) • Generated ${formatDateInput(todayLocal())}
-      </th>
-    </tr>
-    <tr style="background:#0d9488;color:#ffffff;font-weight:bold;">
-      <th>S.No</th>
-      <th>Item Name</th>
-      <th>Category</th>
-      <th>Expiry Date</th>
-      <th>Status</th>
-      <th>Days Left</th>
-      <th>Qty</th>
-      <th>Unit Price (INR)</th>
-      <th>Total Value (INR)</th>
-      <th>Batch</th>
-      <th>Rack / Shelf</th>
-      <th>Barcode / QR</th>
-    </tr>
-    ${rowsHtml}
-    <tr style="background:#f1f5f9;font-weight:bold;">
-      <td colspan="8" style="text-align:right;">Total Stock Value (INR):</td>
-      <td>${totalValue}</td>
-      <td colspan="3"></td>
-    </tr>
-  </table>
-</body>
-</html>`;
+    const afXml = autoFilterRef ? `<autoFilter ref="${autoFilterRef}"/>` : '';
+    return (
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      `<cols>${colsXml}</cols>` +
+      `<sheetData>${rowsXml}</sheetData>` +
+      afXml +
+      '</worksheet>'
+    );
   }
 
-  async function shareOrDownloadExcel(entries, filenamePrefix, titleLabel) {
+  const CRC32_TABLE = (() => {
+    const tbl = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      }
+      tbl[i] = c >>> 0;
+    }
+    return tbl;
+  })();
+
+  function crc32Bytes(u8) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < u8.length; i++) {
+      crc = CRC32_TABLE[(crc ^ u8[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  function buildZipStore(entries) {
+    const enc = new TextEncoder();
+    const localChunks = [];
+    const centralChunks = [];
+    let offset = 0;
+
+    const now = new Date();
+    const dosTime = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31);
+    const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31);
+
+    for (const entry of entries) {
+      const nameBytes = enc.encode(entry.name);
+      const dataBytes = typeof entry.data === 'string' ? enc.encode(entry.data) : entry.data;
+      const crc = crc32Bytes(dataBytes);
+      const size = dataBytes.length;
+
+      const lh = new Uint8Array(30 + nameBytes.length);
+      const lhv = new DataView(lh.buffer);
+      lhv.setUint32(0, 0x04034b50, true);
+      lhv.setUint16(4, 20, true);
+      lhv.setUint16(6, 0x0800, true);
+      lhv.setUint16(8, 0, true);
+      lhv.setUint16(10, dosTime, true);
+      lhv.setUint16(12, dosDate, true);
+      lhv.setUint32(14, crc, true);
+      lhv.setUint32(18, size, true);
+      lhv.setUint32(22, size, true);
+      lhv.setUint16(26, nameBytes.length, true);
+      lhv.setUint16(28, 0, true);
+      lh.set(nameBytes, 30);
+
+      localChunks.push(lh, dataBytes);
+
+      const ch = new Uint8Array(46 + nameBytes.length);
+      const chv = new DataView(ch.buffer);
+      chv.setUint32(0, 0x02014b50, true);
+      chv.setUint16(4, 20, true);
+      chv.setUint16(6, 20, true);
+      chv.setUint16(8, 0x0800, true);
+      chv.setUint16(10, 0, true);
+      chv.setUint16(12, dosTime, true);
+      chv.setUint16(14, dosDate, true);
+      chv.setUint32(16, crc, true);
+      chv.setUint32(20, size, true);
+      chv.setUint32(24, size, true);
+      chv.setUint16(28, nameBytes.length, true);
+      chv.setUint16(30, 0, true);
+      chv.setUint16(32, 0, true);
+      chv.setUint16(34, 0, true);
+      chv.setUint16(36, 0, true);
+      chv.setUint32(38, 0, true);
+      chv.setUint32(42, offset, true);
+      ch.set(nameBytes, 46);
+
+      centralChunks.push(ch);
+      offset += lh.length + size;
+    }
+
+    const centralOffset = offset;
+    let centralSize = 0;
+    for (const c of centralChunks) centralSize += c.length;
+
+    const eocd = new Uint8Array(22);
+    const eocdv = new DataView(eocd.buffer);
+    eocdv.setUint32(0, 0x06054b50, true);
+    eocdv.setUint16(4, 0, true);
+    eocdv.setUint16(6, 0, true);
+    eocdv.setUint16(8, entries.length, true);
+    eocdv.setUint16(10, entries.length, true);
+    eocdv.setUint32(12, centralSize, true);
+    eocdv.setUint32(16, centralOffset, true);
+    eocdv.setUint16(20, 0, true);
+
+    const out = new Uint8Array(centralOffset + centralSize + eocd.length);
+    let pos = 0;
+    for (const c of localChunks) {
+      out.set(c, pos);
+      pos += c.length;
+    }
+    for (const c of centralChunks) {
+      out.set(c, pos);
+      pos += c.length;
+    }
+    out.set(eocd, pos);
+    return out;
+  }
+
+  function buildMultiSheetXlsx(acct, entries, filterMeta) {
+    const groups = groupEntriesByCategory(entries);
+    const usedNames = new Set();
+    const sheets = [];
+
+    const overviewName = sanitizeSheetName('Overview', usedNames);
+    const categorySheetMeta = groups.map(([cat, list]) => ({
+      cat,
+      list,
+      sheetName: sanitizeSheetName(cat, usedNames),
+    }));
+
+    // Overview Sheet
+    const { stText, rangeText } = filterMeta;
+    const overviewRows = [
+      [{ v: `ShelfGuard Report — ${acct.accountName}`, s: 1 }],
+      [{ v: `Status: ${stText} | Date Range: ${rangeText} | Generated: ${formatDateInput(todayLocal())}`, s: 5 }],
+      [],
+      [
+        { v: 'Category', s: 2 },
+        { v: 'Excel Sheet Tab', s: 2 },
+        { v: 'Expired', s: 2 },
+        { v: 'Expiring Soon', s: 2 },
+        { v: 'Fresh / Safe', s: 2 },
+        { v: 'Finished', s: 2 },
+        { v: 'Total Items', s: 2 },
+        { v: 'Total Qty', s: 2 },
+        { v: 'Stock Value (INR)', s: 2 },
+      ],
+    ];
+
+    let gExp = 0;
+    let gSoon = 0;
+    let gSafe = 0;
+    let gHist = 0;
+    let gItems = 0;
+    let gQty = 0;
+    let gVal = 0;
+
+    for (const meta of categorySheetMeta) {
+      let cExp = 0;
+      let cSoon = 0;
+      let cSafe = 0;
+      let cHist = 0;
+      let cQty = 0;
+      let cVal = 0;
+      for (const { item, st } of meta.list) {
+        if (st.key === 'expired') cExp++;
+        else if (st.key === 'soon') cSoon++;
+        else if (st.key === 'safe') cSafe++;
+        else cHist++;
+        const q = Number(item.qty || 1);
+        cQty += q;
+        cVal += Number(item.price || 0) * q;
+      }
+      gExp += cExp;
+      gSoon += cSoon;
+      gSafe += cSafe;
+      gHist += cHist;
+      gItems += meta.list.length;
+      gQty += cQty;
+      gVal += cVal;
+
+      overviewRows.push([
+        { v: meta.cat, s: 0 },
+        { v: meta.sheetName, s: 0 },
+        { v: cExp, s: cExp > 0 ? 3 : 0 },
+        { v: cSoon, s: cSoon > 0 ? 4 : 0 },
+        { v: cSafe, s: cSafe > 0 ? 7 : 0 },
+        { v: cHist, s: 0 },
+        { v: meta.list.length, s: 0 },
+        { v: cQty, s: 0 },
+        { v: cVal, s: 0 },
+      ]);
+    }
+
+    overviewRows.push([
+      { v: 'GRAND TOTAL', s: 6 },
+      { v: `${categorySheetMeta.length} Category Sheets`, s: 6 },
+      { v: gExp, s: 6 },
+      { v: gSoon, s: 6 },
+      { v: gSafe, s: 6 },
+      { v: gHist, s: 6 },
+      { v: gItems, s: 6 },
+      { v: gQty, s: 6 },
+      { v: gVal, s: 6 },
+    ]);
+
+    sheets.push({
+      name: overviewName,
+      xml: buildWorksheetXml(
+        overviewRows,
+        [24, 24, 12, 15, 14, 12, 13, 12, 18],
+        `A4:I${4 + categorySheetMeta.length}`
+      ),
+    });
+
+    // Separate Sheet Per Category
+    const catColWidths = [7, 28, 16, 14, 18, 11, 9, 15, 17, 14, 16, 22, 26];
+    for (const meta of categorySheetMeta) {
+      const catRows = [
+        [{ v: `${acct.accountName} — Category: ${meta.cat} (${meta.list.length} items) | Filter: ${stText} | Dates: ${rangeText}`, s: 1 }],
+        [
+          { v: 'S.No', s: 2 },
+          { v: 'Item Name', s: 2 },
+          { v: 'Category', s: 2 },
+          { v: 'Expiry Date', s: 2 },
+          { v: 'Status', s: 2 },
+          { v: 'Days Left', s: 2 },
+          { v: 'Qty', s: 2 },
+          { v: 'Unit Price (INR)', s: 2 },
+          { v: 'Total Value (INR)', s: 2 },
+          { v: 'Batch', s: 2 },
+          { v: 'Rack / Shelf', s: 2 },
+          { v: 'Barcode / QR', s: 2 },
+          { v: 'Notes', s: 2 },
+        ],
+      ];
+
+      let catQty = 0;
+      let catVal = 0;
+      meta.list.forEach(({ item, st }, idx) => {
+        const q = Number(item.qty || 1);
+        const unit = Number(item.price || 0);
+        const tot = unit * q;
+        catQty += q;
+        catVal += tot;
+        const stStyle = st.key === 'expired' ? 3 : st.key === 'soon' ? 4 : st.key === 'safe' ? 7 : 8;
+        catRows.push([
+          { v: idx + 1, s: 0 },
+          { v: item.name || '', s: 0 },
+          { v: item.category || meta.cat, s: 0 },
+          { v: item.expiryDate || '', s: 0 },
+          { v: st.label, s: stStyle },
+          { v: st.left === null || st.left === undefined ? '—' : st.left, s: 0 },
+          { v: q, s: 0 },
+          { v: unit || 0, s: 0 },
+          { v: tot || 0, s: 0 },
+          { v: item.batch || '', s: 0 },
+          { v: item.rack || '', s: 0 },
+          { v: item.code || '', s: 0 },
+          { v: item.notes || '', s: 0 },
+        ]);
+      });
+
+      catRows.push([
+        { v: '', s: 6 },
+        { v: 'CATEGORY TOTAL', s: 6 },
+        { v: meta.cat, s: 6 },
+        { v: `${meta.list.length} items`, s: 6 },
+        { v: '', s: 6 },
+        { v: '', s: 6 },
+        { v: catQty, s: 6 },
+        { v: '', s: 6 },
+        { v: catVal, s: 6 },
+        { v: '', s: 6 },
+        { v: '', s: 6 },
+        { v: '', s: 6 },
+        { v: '', s: 6 },
+      ]);
+
+      sheets.push({
+        name: meta.sheetName,
+        xml: buildWorksheetXml(catRows, catColWidths, `A2:M${2 + meta.list.length}`),
+      });
+    }
+
+    const stylesXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<fonts count="7">' +
+      '<font><sz val="11"/><name val="Calibri"/><color rgb="FF0F172A"/></font>' +
+      '<font><b/><sz val="12"/><name val="Calibri"/><color rgb="FFFFFFFF"/></font>' +
+      '<font><b/><sz val="11"/><name val="Calibri"/><color rgb="FFFFFFFF"/></font>' +
+      '<font><b/><sz val="11"/><name val="Calibri"/><color rgb="FF991B1B"/></font>' +
+      '<font><b/><sz val="11"/><name val="Calibri"/><color rgb="FF92400E"/></font>' +
+      '<font><b/><sz val="10"/><name val="Calibri"/><color rgb="FF475569"/></font>' +
+      '<font><b/><sz val="11"/><name val="Calibri"/><color rgb="FF166534"/></font>' +
+      '</fonts>' +
+      '<fills count="9">' +
+      '<fill><patternFill patternType="none"/></fill>' +
+      '<fill><patternFill patternType="gray125"/></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FF0F172A"/></patternFill></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FF0D9488"/></patternFill></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FFFEE2E2"/></patternFill></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FFDCFCE7"/></patternFill></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>' +
+      '</fills>' +
+      '<borders count="2">' +
+      '<border><left/><right/><top/><bottom/><diagonal/></border>' +
+      '<border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>' +
+      '</borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="9">' +
+      '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="3" fillId="4" borderId="1" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="4" fillId="5" borderId="1" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="5" fillId="0" borderId="0" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="5" fillId="6" borderId="1" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="6" fillId="7" borderId="1" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="5" fillId="8" borderId="1" xfId="0"/>' +
+      '</cellXfs>' +
+      '</styleSheet>';
+
+    const contentTypesXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+      sheets
+        .map(
+          (_, i) =>
+            `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+        )
+        .join('') +
+      '</Types>';
+
+    const rootRelsXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+      '</Relationships>';
+
+    const workbookXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets>' +
+      sheets.map((s, i) => `<sheet name="${escapeXml(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') +
+      '</sheets>' +
+      '</workbook>';
+
+    const workbookRelsXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      sheets
+        .map(
+          (_, i) =>
+            `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`
+        )
+        .join('') +
+      `<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+      '</Relationships>';
+
+    const zipFiles = [
+      { name: '[Content_Types].xml', data: contentTypesXml },
+      { name: '_rels/.rels', data: rootRelsXml },
+      { name: 'xl/workbook.xml', data: workbookXml },
+      { name: 'xl/_rels/workbook.xml.rels', data: workbookRelsXml },
+      { name: 'xl/styles.xml', data: stylesXml },
+      ...sheets.map((s, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: s.xml })),
+    ];
+
+    return { bytes: buildZipStore(zipFiles), sheetCount: sheets.length };
+  }
+
+  async function shareOrDownloadFilteredExcel() {
     const acct = getActiveAccount();
-    if (!acct || entries.length === 0) {
-      showToast('No items available to export.');
+    if (!acct) return;
+    const { statuses, dateFrom, dateTo } = readExportModalFilterState();
+    const entries = getExportEntriesForAccount(acct, statuses, dateFrom, dateTo);
+    if (entries.length === 0) {
+      showToast('No items match the selected filter.');
       return;
     }
-    const html = buildExcelWorkbookHtml(acct, entries, titleLabel);
-    const filename = `${filenamePrefix}-${formatDateInput(todayLocal())}.xls`;
-    const file = new File([html], filename, { type: 'application/vnd.ms-excel' });
+
+    const filterMeta = formatFilterBadgeText(statuses, dateFrom, dateTo);
+    const { bytes, sheetCount } = buildMultiSheetXlsx(acct, entries, filterMeta);
+    const filename = `shelfguard-${acct.type}-report-${formatDateInput(todayLocal())}.xlsx`;
+    const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const file = new File([bytes], filename, { type: mime });
 
     if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
         await navigator.share({
           title: `ShelfGuard — ${acct.accountName}`,
-          text: `${acct.accountName}: ${entries.length} item(s) expiry report (Excel sheet attached).`,
+          text: `${acct.accountName}: ${entries.length} item(s) across ${sheetCount} sheets (${filterMeta.stText}).`,
           files: [file],
         });
         closeModal('shareListModal');
-        showToast('Excel sheet shared!');
+        showToast(`Excel (.xlsx) with ${sheetCount} sheets shared!`);
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;
       }
     }
 
-    downloadFile(filename, html, 'application/vnd.ms-excel');
+    downloadFile(filename, bytes, mime);
     closeModal('shareListModal');
-    showToast('Excel sheet (.xls) downloaded! You can attach it in WhatsApp.');
+    showToast(`Downloaded Excel (.xlsx) with ${sheetCount} category sheets!`);
   }
 
   function shareAllUrgentWhatsApp() {
     const acct = getActiveAccount();
+    if (!acct) return;
     const urgent = getUrgentEntries(acct);
-    if (urgent.length === 0) {
-      showToast('No urgent expiring items to share.');
-      return;
-    }
-    $('shareListSummary').textContent =
-      `${urgent.length} expiring/expired item(s) ready. For 3+ items, Excel format keeps columns clean.`;
-    openModal('shareListModal');
+    openExportModal(urgent.length > 0 ? 'urgent' : 'all');
   }
 
   function sendCleanWhatsAppSummary() {
     const acct = getActiveAccount();
-    const urgent = getUrgentEntries(acct);
-    if (urgent.length === 0) return;
+    if (!acct) return;
+    const { statuses, dateFrom, dateTo } = readExportModalFilterState();
+    const matched = getExportEntriesForAccount(acct, statuses, dateFrom, dateTo);
+    if (matched.length === 0) {
+      showToast('No items match the selected filter.');
+      return;
+    }
 
+    const { stText, rangeText } = formatFilterBadgeText(statuses, dateFrom, dateTo);
     const MAX_LINES = 15;
-    const shown = urgent.slice(0, MAX_LINES);
+    const shown = matched.slice(0, MAX_LINES);
     const lines = shown.map(({ item, st }, idx) => {
       const priceText = item.price ? ` | Rs.${Number(item.price) * Number(item.qty || 1)}` : '';
-      return `${idx + 1}. *${item.name}* — ${st.label} (Exp: ${formatReadableDate(item.expiryDate)}, Qty: ${item.qty || 1}${priceText})`;
+      return `${idx + 1}. *${item.name}* [${item.category}] — ${st.label} (Exp: ${formatReadableDate(item.expiryDate)}, Qty: ${item.qty || 1}${priceText})`;
     });
     const extraLine =
-      urgent.length > MAX_LINES
-        ? `\n\n...and *${urgent.length - MAX_LINES} more item(s)* (use "Export Excel Sheet" in ShelfGuard for the full table).`
+      matched.length > MAX_LINES
+        ? `\n\n...and *${matched.length - MAX_LINES} more item(s)* (download Excel .xlsx in ShelfGuard for category-wise sheets).`
         : '';
 
-    const header = isShopAccount()
-      ? `*[SHOP STOCK ALERT] ${acct.accountName}*\nTotal Urgent Items: ${urgent.length}\nDate: ${formatReadableDate(formatDateInput(todayLocal()))}\n\n`
-      : `*[HOME EXPIRY REMINDER] ${acct.accountName}*\nTotal Urgent Items: ${urgent.length}\nDate: ${formatReadableDate(formatDateInput(todayLocal()))}\n\n`;
+    const tag = isShopAccount() ? '[SHOP STOCK REPORT]' : '[HOME INVENTORY REPORT]';
+    const header = `*${tag} ${acct.accountName}*\nFilter: ${stText}\nDates: ${rangeText}\nTotal Items: ${matched.length}\n\n`;
 
     closeModal('shareListModal');
     window.open(buildWhatsAppUrl(`${header}${lines.join('\n')}${extraLine}`), '_blank', 'noopener');
@@ -1922,6 +2455,7 @@
       renderStickerGraphic();
       openModal('stickerModal');
     });
+    $('btnOpenExport').addEventListener('click', () => openExportModal('all'));
 
     $('btnSettings').addEventListener('click', () => {
       const acct = getActiveAccount();
@@ -2078,21 +2612,72 @@
       showToast(`${acct.accountName} settings saved!`);
     });
 
-    $('btnShareExcel').addEventListener('click', () => {
-      const acct = getActiveAccount();
-      if (!acct) return;
-      shareOrDownloadExcel(getUrgentEntries(acct), `shelfguard-expiring-${acct.type}`, 'Expiring Items');
+    document.querySelectorAll('#exportStatusGroup input[type="checkbox"]').forEach((cb) => {
+      cb.addEventListener('change', updateExportPreview);
     });
+
+    $('btnExpSelectAll').addEventListener('click', () => {
+      const activeSet = new Set(['expired', 'soon', 'safe']);
+      document.querySelectorAll('#exportStatusGroup input[type="checkbox"]').forEach((cb) => {
+        cb.checked = activeSet.has(cb.value);
+      });
+      updateExportPreview();
+    });
+
+    $('btnExpSelectUrgent').addEventListener('click', () => {
+      const urgentSet = new Set(['expired', 'soon']);
+      document.querySelectorAll('#exportStatusGroup input[type="checkbox"]').forEach((cb) => {
+        cb.checked = urgentSet.has(cb.value);
+      });
+      updateExportPreview();
+    });
+
+    $('btnExpClearDates').addEventListener('click', () => {
+      $('exportDateFrom').value = '';
+      $('exportDateTo').value = '';
+      document.querySelectorAll('[data-exp-range]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.expRange === 'all');
+      });
+      updateExportPreview();
+    });
+
+    document.querySelectorAll('[data-exp-range]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const mode = chip.dataset.expRange;
+        const today = todayLocal();
+        const todayStr = formatDateInput(today);
+        if (mode === 'all') {
+          $('exportDateFrom').value = '';
+          $('exportDateTo').value = '';
+        } else if (mode === 'expired') {
+          $('exportDateFrom').value = '';
+          $('exportDateTo').value = todayStr;
+        } else {
+          const days = Number(mode);
+          $('exportDateFrom').value = todayStr;
+          $('exportDateTo').value = formatDateInput(addDays(today, days));
+        }
+        document.querySelectorAll('[data-exp-range]').forEach((btn) => {
+          btn.classList.toggle('active', btn === chip);
+        });
+        updateExportPreview();
+      });
+    });
+
+    ['exportDateFrom', 'exportDateTo'].forEach((id) => {
+      $(id).addEventListener('change', () => {
+        document.querySelectorAll('[data-exp-range]').forEach((btn) => btn.classList.remove('active'));
+        updateExportPreview();
+      });
+    });
+
+    $('btnShareExcel').addEventListener('click', shareOrDownloadFilteredExcel);
 
     $('btnShareWaText').addEventListener('click', sendCleanWhatsAppSummary);
 
     $('btnExportExcelAll').addEventListener('click', () => {
-      const acct = getActiveAccount();
-      if (!acct) return;
-      const allEntries = acct.items
-        .map((item) => ({ item, st: getItemStatus(item) }))
-        .sort((a, b) => a.st.left - b.st.left);
-      shareOrDownloadExcel(allEntries, `shelfguard-all-${acct.type}`, 'Full Inventory');
+      closeModal('settingsModal');
+      openExportModal('all');
     });
 
     $('btnExportCsv').addEventListener('click', exportCsv);

@@ -1393,6 +1393,176 @@ body {
   gap: 10px;
 }
 
+.export-modal-body {
+  display: grid;
+  gap: 14px;
+}
+
+.export-section {
+  display: grid;
+  gap: 8px;
+}
+
+.export-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.export-quick-links {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.status-picklist {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.picklist-pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text);
+  user-select: none;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.picklist-pill input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.pick-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  color: transparent;
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+
+.pick-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pick-count {
+  font-size: 0.74rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.picklist-pill:has(input:checked) {
+  border-color: var(--primary);
+  background: #f0fdfa;
+  box-shadow: 0 2px 8px rgba(13, 148, 136, 0.12);
+}
+
+.picklist-pill:has(input:checked) .pick-check {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.picklist-pill.pick-expired:has(input:checked) {
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+.picklist-pill.pick-expired:has(input:checked) .pick-check {
+  background: #ef4444;
+  border-color: #ef4444;
+}
+
+.picklist-pill.pick-soon:has(input:checked) {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+.picklist-pill.pick-soon:has(input:checked) .pick-check {
+  background: #f59e0b;
+  border-color: #f59e0b;
+}
+
+.date-presets-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.export-date-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.export-preview-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 7px;
+}
+
+.export-preview-summary {
+  margin: 0;
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.export-sheets-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sheet-tab-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--primary-hover);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+@media (max-width: 480px) {
+  .status-picklist,
+  .export-date-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .help-body { display: flex; flex-direction: column; gap: 10px; }
 .help-step {
   background: var(--surface-2);
