@@ -481,6 +481,7 @@
     $('activeWaPill').textContent = `💬 WhatsApp Alerts: ${formatDisplayWhatsapp(acct.whatsappNumber)}`;
 
     $('statSoonHint').textContent = `Within ${defaultDays} days`;
+    $('statSafeHint').textContent = `> ${defaultDays} days left`;
     document.querySelectorAll('.shop-only').forEach((el) => el.classList.toggle('hidden', !shop));
 
     let soonCount = 0;
@@ -1135,6 +1136,13 @@
         sentAt: now.toISOString(),
         itemCount: urgent.length,
         summary: urgent.slice(0, 3).map((u) => `${u.item.name} (${u.st.label})`).join(', '),
+        items: urgent.map(({ item, st }) => ({
+          name: item.name,
+          category: item.category,
+          expiryDate: item.expiryDate,
+          status: st.label,
+          qty: item.qty || 1,
+        })),
         channels: channels.length ? channels : ['in-app-banner'],
         whatsappAutoSent: channels.includes('whatsapp-cloud'),
       },
@@ -1175,10 +1183,52 @@
       for (const log of logs) {
         const div = document.createElement('div');
         div.className = 'alert-log-item';
-        div.innerHTML = `
-          <strong>${log.itemCount} item(s): ${escapeHtml(log.summary)}</strong>
-          <small>${new Date(log.sentAt).toLocaleString('en-IN')} • Channels: ${escapeHtml((log.channels || []).join(', '))}</small>
+        const itemsList = Array.isArray(log.items) ? log.items : [];
+        const fallbackSummary = log.summary || '';
+
+        const head = document.createElement('div');
+        head.className = 'alert-log-head';
+        head.innerHTML = `
+          <div>
+            <strong>${log.itemCount} item(s) alerted</strong>
+            <small>${new Date(log.sentAt).toLocaleString('en-IN')} • ${escapeHtml((log.channels || []).join(', '))}</small>
+          </div>
         `;
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'alert-toggle-btn';
+        toggleBtn.textContent = 'Show List ⌄';
+
+        const dropdown = document.createElement('div');
+        dropdown.className = 'alert-log-dropdown hidden';
+
+        if (itemsList.length > 0) {
+          itemsList.forEach((entry, idx) => {
+            const row = document.createElement('div');
+            row.className = 'alert-sub-row';
+            row.innerHTML = `
+              <span><strong>${idx + 1}. ${escapeHtml(entry.name)}</strong> (Qty: ${entry.qty || 1})</span>
+              <span>${escapeHtml(entry.status)} • ${formatReadableDate(entry.expiryDate)}</span>
+            `;
+            dropdown.appendChild(row);
+          });
+        } else {
+          const row = document.createElement('div');
+          row.className = 'alert-sub-row';
+          row.textContent = fallbackSummary || 'No item details recorded.';
+          dropdown.appendChild(row);
+        }
+
+        toggleBtn.addEventListener('click', () => {
+          const opening = dropdown.classList.contains('hidden');
+          dropdown.classList.toggle('hidden', !opening);
+          toggleBtn.textContent = opening ? 'Hide List ^' : 'Show List ⌄';
+        });
+
+        head.appendChild(toggleBtn);
+        div.appendChild(head);
+        div.appendChild(dropdown);
         logsEl.appendChild(div);
       }
     }
@@ -1192,20 +1242,139 @@
     return phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
   }
 
+  function getUrgentEntries(acct) {
+    return acct.items
+      .map((item) => ({ item, st: getItemStatus(item) }))
+      .filter(({ st }) => st.key === 'expired' || st.key === 'soon')
+      .sort((a, b) => a.st.left - b.st.left);
+  }
+
+  function buildExcelWorkbookHtml(acct, entries, titleLabel) {
+    let totalValue = 0;
+    const rowsHtml = entries
+      .map(({ item, st }, index) => {
+        const qty = Number(item.qty || 1);
+        const unitPrice = Number(item.price || 0);
+        const lineTotal = unitPrice * qty;
+        totalValue += lineTotal;
+        const bg = st.key === 'expired' ? '#fee2e2' : st.key === 'soon' ? '#fef3c7' : '#ecfdf5';
+        return `
+          <tr>
+            <td>${index + 1}</td>
+            <td>${escapeHtml(item.name)}</td>
+            <td>${escapeHtml(item.category)}</td>
+            <td>${escapeHtml(item.expiryDate)}</td>
+            <td style="background:${bg};font-weight:bold;">${escapeHtml(st.label)}</td>
+            <td>${st.left}</td>
+            <td>${qty}</td>
+            <td>${unitPrice || ''}</td>
+            <td>${lineTotal || ''}</td>
+            <td>${escapeHtml(item.batch || '')}</td>
+            <td>${escapeHtml(item.rack || '')}</td>
+            <td>${escapeHtml(item.code || '')}</td>
+          </tr>`;
+      })
+      .join('');
+
+    return `<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8" /></head>
+<body>
+  <table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:12px;">
+    <tr>
+      <th colspan="12" style="background:#0f172a;color:#ffffff;font-size:14px;text-align:left;">
+        ShelfGuard — ${escapeHtml(acct.accountName)} (${escapeHtml(titleLabel)}) • Generated ${formatDateInput(todayLocal())}
+      </th>
+    </tr>
+    <tr style="background:#0d9488;color:#ffffff;font-weight:bold;">
+      <th>S.No</th>
+      <th>Item Name</th>
+      <th>Category</th>
+      <th>Expiry Date</th>
+      <th>Status</th>
+      <th>Days Left</th>
+      <th>Qty</th>
+      <th>Unit Price (INR)</th>
+      <th>Total Value (INR)</th>
+      <th>Batch</th>
+      <th>Rack / Shelf</th>
+      <th>Barcode / QR</th>
+    </tr>
+    ${rowsHtml}
+    <tr style="background:#f1f5f9;font-weight:bold;">
+      <td colspan="8" style="text-align:right;">Total Stock Value (INR):</td>
+      <td>${totalValue}</td>
+      <td colspan="3"></td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  }
+
+  async function shareOrDownloadExcel(entries, filenamePrefix, titleLabel) {
+    const acct = getActiveAccount();
+    if (!acct || entries.length === 0) {
+      showToast('No items available to export.');
+      return;
+    }
+    const html = buildExcelWorkbookHtml(acct, entries, titleLabel);
+    const filename = `${filenamePrefix}-${formatDateInput(todayLocal())}.xls`;
+    const file = new File([html], filename, { type: 'application/vnd.ms-excel' });
+
+    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          title: `ShelfGuard — ${acct.accountName}`,
+          text: `${acct.accountName}: ${entries.length} item(s) expiry report (Excel sheet attached).`,
+          files: [file],
+        });
+        closeModal('shareListModal');
+        showToast('Excel sheet shared!');
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+
+    downloadFile(filename, html, 'application/vnd.ms-excel');
+    closeModal('shareListModal');
+    showToast('Excel sheet (.xls) downloaded! You can attach it in WhatsApp.');
+  }
+
   function shareAllUrgentWhatsApp() {
     const acct = getActiveAccount();
-    const urgent = acct.items
-      .map((item) => ({ item, st: getItemStatus(item) }))
-      .filter(({ st }) => st.key === 'expired' || st.key === 'soon');
+    const urgent = getUrgentEntries(acct);
     if (urgent.length === 0) {
       showToast('No urgent expiring items to share.');
       return;
     }
-    const lines = urgent.map(({ item, st }) => `- *${item.name}* (${st.label}, Exp: ${formatReadableDate(item.expiryDate)})`);
+    $('shareListSummary').textContent =
+      `${urgent.length} expiring/expired item(s) ready. For 3+ items, Excel format keeps columns clean.`;
+    openModal('shareListModal');
+  }
+
+  function sendCleanWhatsAppSummary() {
+    const acct = getActiveAccount();
+    const urgent = getUrgentEntries(acct);
+    if (urgent.length === 0) return;
+
+    const MAX_LINES = 15;
+    const shown = urgent.slice(0, MAX_LINES);
+    const lines = shown.map(({ item, st }, idx) => {
+      const priceText = item.price ? ` | Rs.${Number(item.price) * Number(item.qty || 1)}` : '';
+      return `${idx + 1}. *${item.name}* — ${st.label} (Exp: ${formatReadableDate(item.expiryDate)}, Qty: ${item.qty || 1}${priceText})`;
+    });
+    const extraLine =
+      urgent.length > MAX_LINES
+        ? `\n\n...and *${urgent.length - MAX_LINES} more item(s)* (use "Export Excel Sheet" in ShelfGuard for the full table).`
+        : '';
+
     const header = isShopAccount()
-      ? `🏪 *${acct.accountName} — Stock Expiry Alert*\nItems to prioritize or discount:\n`
-      : `🏠 *${acct.accountName} — Expiry Reminder*\nItems expiring soon:\n`;
-    window.open(buildWhatsAppUrl(`${header}${lines.join('\n')}`), '_blank', 'noopener');
+      ? `*[SHOP STOCK ALERT] ${acct.accountName}*\nTotal Urgent Items: ${urgent.length}\nDate: ${formatReadableDate(formatDateInput(todayLocal()))}\n\n`
+      : `*[HOME EXPIRY REMINDER] ${acct.accountName}*\nTotal Urgent Items: ${urgent.length}\nDate: ${formatReadableDate(formatDateInput(todayLocal()))}\n\n`;
+
+    closeModal('shareListModal');
+    window.open(buildWhatsAppUrl(`${header}${lines.join('\n')}${extraLine}`), '_blank', 'noopener');
   }
 
   function shareSingleWhatsApp(item, st) {
@@ -1213,13 +1382,13 @@
     let msg;
     if (isShopAccount() && st.key === 'soon') {
       const priceLine = item.price
-        ? ` Now only ₹${Math.round(Number(item.price) * 0.8)} (MRP ₹${item.price}, 20% OFF)!`
+        ? ` Now only Rs.${Math.round(Number(item.price) * 0.8)} (MRP Rs.${item.price}, 20% OFF)!`
         : ' Flat 20% OFF today!';
-      msg = `🔥 *Special Clearance Offer — ${acct.accountName}*\n*${item.name}*:${priceLine} Valid until ${formatReadableDate(item.expiryDate)}.`;
+      msg = `*[SPECIAL CLEARANCE OFFER] ${acct.accountName}*\n*${item.name}*:${priceLine}\nValid until: ${formatReadableDate(item.expiryDate)}`;
       window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
       return;
     }
-    msg = `⚠️ *ShelfGuard Reminder (${acct.accountName})*: "${item.name}" (${st.label}, Exp: ${formatReadableDate(item.expiryDate)}). Mark finished in the app if already used.`;
+    msg = `*[EXPIRY REMINDER] ${acct.accountName}*\nItem: *${item.name}*\nStatus: ${st.label}\nExpiry: ${formatReadableDate(item.expiryDate)}\nQty: ${item.qty || 1}\n\nMark finished in ShelfGuard if already used.`;
     window.open(buildWhatsAppUrl(msg), '_blank', 'noopener');
   }
 
@@ -1445,7 +1614,11 @@
       ].map((v) => `"${String(v).replace(/"/g, '""')}"`);
       lines.push(row.join(','));
     }
-    downloadFile(`shelfguard-${acct.type}-${formatDateInput(todayLocal())}.csv`, lines.join('\n'), 'text/csv');
+    downloadFile(
+      `shelfguard-${acct.type}-${formatDateInput(todayLocal())}.csv`,
+      '\uFEFF' + lines.join('\n'),
+      'text/csv;charset=utf-8'
+    );
   }
 
   function escapeHtml(str) {
@@ -1903,6 +2076,23 @@
       closeModal('settingsModal');
       render();
       showToast(`${acct.accountName} settings saved!`);
+    });
+
+    $('btnShareExcel').addEventListener('click', () => {
+      const acct = getActiveAccount();
+      if (!acct) return;
+      shareOrDownloadExcel(getUrgentEntries(acct), `shelfguard-expiring-${acct.type}`, 'Expiring Items');
+    });
+
+    $('btnShareWaText').addEventListener('click', sendCleanWhatsAppSummary);
+
+    $('btnExportExcelAll').addEventListener('click', () => {
+      const acct = getActiveAccount();
+      if (!acct) return;
+      const allEntries = acct.items
+        .map((item) => ({ item, st: getItemStatus(item) }))
+        .sort((a, b) => a.st.left - b.st.left);
+      shareOrDownloadExcel(allEntries, `shelfguard-all-${acct.type}`, 'Full Inventory');
     });
 
     $('btnExportCsv').addEventListener('click', exportCsv);

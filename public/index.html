@@ -233,7 +233,7 @@
           <span class="stat-icon">🌿</span>
         </div>
         <strong class="stat-value" id="statSafe">0</strong>
-        <span class="stat-hint">Active items</span>
+        <span class="stat-hint" id="statSafeHint">&gt; 3 days left</span>
       </button>
       <button type="button" class="stat-card stat-saved" data-filter="history">
         <div class="stat-head">
@@ -550,6 +550,27 @@
     </div>
   </div>
 
+  <!-- Share Expiring List Modal (Excel + Clean WhatsApp) -->
+  <div class="modal hidden" id="shareListModal" role="dialog" aria-modal="true" aria-labelledby="shareListTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="shareListTitle">Share Expiring Items</h2>
+        <button type="button" class="close-btn" data-close="shareListModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-note" id="shareListSummary">Export a formatted Excel file with columns or send a clean summary on WhatsApp.</p>
+        <div class="share-options-grid">
+          <button type="button" class="btn btn-primary btn-lg full-btn" id="btnShareExcel">
+            📊 Share / Download Excel Sheet (.xls)
+          </button>
+          <button type="button" class="btn btn-whatsapp btn-lg full-btn" id="btnShareWaText">
+            💬 Send Clean Summary on WhatsApp
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Auto-Alert Center Modal -->
   <div class="modal hidden" id="alertsModal" role="dialog" aria-modal="true" aria-labelledby="alertsModalTitle">
     <div class="modal-card">
@@ -608,7 +629,8 @@
         <div class="form-group full backup-box">
           <strong>📦 Export &amp; Backup (Active Account &amp; All Accounts)</strong>
           <div class="backup-actions">
-            <button type="button" class="btn btn-outline btn-sm" id="btnExportCsv">⬇️ Export Account CSV</button>
+            <button type="button" class="btn btn-outline btn-sm" id="btnExportExcelAll">📊 Export Excel (.xls)</button>
+            <button type="button" class="btn btn-outline btn-sm" id="btnExportCsv">⬇️ Export CSV</button>
             <button type="button" class="btn btn-outline btn-sm" id="btnExportJson">⬇️ Full JSON Backup</button>
             <label class="btn btn-outline btn-sm file-label">
               ⬆️ Restore JSON
