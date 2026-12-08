@@ -183,12 +183,18 @@ async function sendWebhookAlert(payload) {
 }
 
 async function supabaseFetch(restPath, options = {}) {
+  const authHeaders = {
+    apikey: SUPABASE_SERVICE_ROLE_KEY,
+    'Content-Type': 'application/json',
+  };
+  if (SUPABASE_SERVICE_ROLE_KEY.startsWith('eyJ')) {
+    authHeaders.Authorization = `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`;
+  }
+
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${restPath}`, {
     ...options,
     headers: {
-      apikey: SUPABASE_SERVICE_ROLE_KEY,
-      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-      'Content-Type': 'application/json',
+      ...authHeaders,
       ...(options.headers || {}),
     },
   });

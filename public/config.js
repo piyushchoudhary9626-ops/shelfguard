@@ -3,8 +3,8 @@
 // to enable multi-device Cloud Database sync and global Admin analytics.
 // Leave blank for local / offline mode.
 window.SHELFGUARD_CONFIG = {
-  SUPABASE_URL: '',
-  SUPABASE_ANON_KEY: '',
+  SUPABASE_URL: 'https://piwmojapjgsclqfjouec.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_tDv3B_-UXGL028YFOZZWGg_u8IHsylY',
   // Optional: URL of your hosted server.js (e.g. https://shelfguard-api.onrender.com)
   // for 24/7 background WhatsApp Cloud API alerts and OTPs.
   BACKEND_URL: '',

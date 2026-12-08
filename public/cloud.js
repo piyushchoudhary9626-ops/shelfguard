@@ -27,13 +27,17 @@
     const { url, key } = getConfig();
     if (!url || !key) return { ok: false, error: 'NOT_CONFIGURED' };
 
+    const headers = {
+      apikey: key,
+      'Content-Type': 'application/json',
+    };
+    if (key.startsWith('eyJ')) {
+      headers.Authorization = `Bearer ${key}`;
+    }
+
     const res = await fetch(`${url}/rest/v1/rpc/${fnName}`, {
       method: 'POST',
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify(params),
     });
 
