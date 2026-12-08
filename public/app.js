@@ -3008,31 +3008,6 @@
     });
 
     $('btnExportCsv').addEventListener('click', exportCsv);
-    $('btnExportJson').addEventListener('click', () => {
-      downloadFile(`shelfguard-backup-${formatDateInput(todayLocal())}.json`, JSON.stringify(store, null, 2), 'application/json');
-    });
-    $('importJsonInput').addEventListener('change', (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const parsed = JSON.parse(String(reader.result));
-          if (parsed && Array.isArray(parsed.users)) {
-            store = normalizeStore(parsed);
-            saveStore();
-            closeModal('settingsModal');
-            render();
-            showToast('Backup restored!');
-          } else {
-            showToast('Invalid ShelfGuard backup file.');
-          }
-        } catch {
-          showToast('Invalid JSON backup file.');
-        }
-      };
-      reader.readAsText(file);
-    });
 
     $('btnDeleteAccount').addEventListener('click', () => {
       const acct = getActiveAccount();
