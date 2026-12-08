@@ -55,6 +55,7 @@
   let html5Scanner = null;
   let pendingImportedItems = [];
   let selectedAppRating = 5;
+  let returnUserIdBeforeSwitch = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -458,6 +459,18 @@
     $('appShell').classList.toggle('hidden', !isLoggedIn);
 
     if (!isLoggedIn) {
+      const backBtn = $('btnBackToAppFromAuth');
+      const prevUser = returnUserIdBeforeSwitch
+        ? store.users.find((u) => u.id === returnUserIdBeforeSwitch)
+        : null;
+      if (backBtn) {
+        if (prevUser) {
+          backBtn.textContent = `← Back to ${prevUser.accountName}`;
+          backBtn.classList.remove('hidden');
+        } else {
+          backBtn.classList.add('hidden');
+        }
+      }
       renderSavedLoginChips();
       return;
     }
@@ -3167,6 +3180,7 @@
           (u) => !(normalizeWhatsapp(u.whatsappNumber) === phone && u.type === signupType)
         );
         store.users.push(cloudUser);
+        returnUserIdBeforeSwitch = null;
         store.activeUserId = cloudUser.id;
         activeFilter = 'all';
         saveStore(false);
@@ -3197,6 +3211,7 @@
       }
 
       store.users.push(newUser);
+      returnUserIdBeforeSwitch = null;
       store.activeUserId = newUser.id;
       activeFilter = 'all';
       saveStore();
@@ -3225,6 +3240,7 @@
           if (idx !== -1) store.users[idx] = syncedUser;
           else store.users.push(syncedUser);
           selectedLoginUserId = null;
+          returnUserIdBeforeSwitch = null;
           store.activeUserId = syncedUser.id;
           activeFilter = 'all';
           saveStore(false);
@@ -3254,6 +3270,7 @@
       }
       errEl.classList.add('hidden');
       selectedLoginUserId = null;
+      returnUserIdBeforeSwitch = null;
       store.activeUserId = match.id;
       activeFilter = 'all';
       saveStore();
@@ -3341,6 +3358,7 @@
     });
 
     function logoutActiveUser() {
+      returnUserIdBeforeSwitch = null;
       store.activeUserId = null;
       saveStore();
       showAuthTab('login');
@@ -3348,21 +3366,46 @@
       showToast('Logged out.');
     }
 
-    $('btnModalLoginAccount').addEventListener('click', () => {
-      closeModal('accountModal');
-      store.activeUserId = null;
-      saveStore();
-      showAuthTab('login');
+    function restorePreviousAccountFromSwitch(fromPopstate = false) {
+      const prevUser = returnUserIdBeforeSwitch
+        ? store.users.find((u) => u.id === returnUserIdBeforeSwitch)
+        : null;
+      returnUserIdBeforeSwitch = null;
+      if (!prevUser) return;
+      store.activeUserId = prevUser.id;
+      if (!fromPopstate && window.history.state?.sgSwitchAuth) {
+        try {
+          window.history.replaceState(null, '');
+        } catch {
+          // ignore
+        }
+      }
       render();
+    }
+
+    function openSwitchAuthScreen(tab) {
+      closeModal('accountModal');
+      returnUserIdBeforeSwitch = store.activeUserId;
+      store.activeUserId = null;
+      try {
+        window.history.pushState({ sgSwitchAuth: true }, '');
+      } catch {
+        // ignore
+      }
+      showAuthTab(tab);
+      render();
+    }
+
+    $('btnBackToAppFromAuth').addEventListener('click', () => restorePreviousAccountFromSwitch(false));
+    window.addEventListener('popstate', () => {
+      if (!getActiveAccount() && returnUserIdBeforeSwitch) {
+        restorePreviousAccountFromSwitch(true);
+      }
     });
 
-    $('btnModalAddAccount').addEventListener('click', () => {
-      closeModal('accountModal');
-      store.activeUserId = null;
-      saveStore();
-      showAuthTab('signup');
-      render();
-    });
+    $('btnModalLoginAccount').addEventListener('click', () => openSwitchAuthScreen('login'));
+
+    $('btnModalAddAccount').addEventListener('click', () => openSwitchAuthScreen('signup'));
 
     $('btnHelp').addEventListener('click', () => openModal('helpModal'));
     $('btnBell').addEventListener('click', openAlertsCenter);
