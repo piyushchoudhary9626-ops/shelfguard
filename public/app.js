@@ -1017,20 +1017,35 @@
     );
   }
 
+  function resetScannerUi(statusMessage = 'Ready to scan a QR code or product barcode.') {
+    const mountEl = $('html5QrMount');
+    if (mountEl) {
+      mountEl.classList.add('hidden');
+      mountEl.innerHTML = '';
+    }
+    if ($('cameraVideo')) $('cameraVideo').classList.add('hidden');
+    if ($('scannerPlaceholder')) $('scannerPlaceholder').classList.remove('hidden');
+    if ($('btnStartCamera')) $('btnStartCamera').classList.remove('hidden');
+    if ($('btnStopCamera')) $('btnStopCamera').classList.add('hidden');
+    if (statusMessage && $('scanStatus')) $('scanStatus').textContent = statusMessage;
+  }
+
   async function startCamera() {
     const statusEl = $('scanStatus');
     const videoEl = $('cameraVideo');
     const placeholder = $('scannerPlaceholder');
+    const mountEl = $('html5QrMount');
 
-    if (window.Html5Qrcode) {
+    if (window.Html5Qrcode && mountEl) {
       try {
         placeholder.classList.add('hidden');
         videoEl.classList.add('hidden');
+        mountEl.classList.remove('hidden');
         $('btnStartCamera').classList.add('hidden');
         $('btnStopCamera').classList.remove('hidden');
         statusEl.textContent = 'Starting camera... Point it at a QR code or barcode.';
 
-        html5Scanner = new window.Html5Qrcode('qrReader');
+        html5Scanner = new window.Html5Qrcode('html5QrMount');
         await html5Scanner.start(
           { facingMode: 'environment' },
           { fps: 10, qrbox: { width: 230, height: 160 } },
@@ -1039,12 +1054,20 @@
         );
         return;
       } catch (err) {
-        statusEl.textContent = `Camera error: ${err?.message || err}. Try uploading an image or using a demo preset.`;
+        try {
+          html5Scanner?.clear();
+        } catch {
+          // ignore
+        }
+        html5Scanner = null;
+        mountEl.classList.add('hidden');
+        mountEl.innerHTML = '';
+        statusEl.textContent = `Camera error: ${err?.message || err}. Retrying native camera...`;
       }
     }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      statusEl.textContent = 'Camera access requires HTTPS or localhost. Try image upload, manual code, or demo presets.';
+      resetScannerUi('Camera access requires HTTPS or localhost. Try image upload, manual code, or demo presets.');
       return;
     }
 
@@ -1080,7 +1103,7 @@
         statusEl.textContent = 'Camera is open, but native BarcodeDetector is unavailable in this browser. Use image upload or manual/demo entry.';
       }
     } catch (err) {
-      statusEl.textContent = `Camera permission denied: ${err.message}`;
+      resetScannerUi(`Camera permission denied or unavailable: ${err.message}`);
     }
   }
 
@@ -1092,6 +1115,10 @@
     if (html5Scanner) {
       try {
         await html5Scanner.stop();
+      } catch {
+        // ignore if already stopped
+      }
+      try {
         html5Scanner.clear();
       } catch {
         // ignore
@@ -1102,10 +1129,7 @@
       cameraStream.getTracks().forEach((t) => t.stop());
       cameraStream = null;
     }
-    $('cameraVideo').classList.add('hidden');
-    $('scannerPlaceholder').classList.remove('hidden');
-    $('btnStartCamera').classList.remove('hidden');
-    $('btnStopCamera').classList.add('hidden');
+    resetScannerUi('Camera stopped. Click "Start Camera" to scan again.');
   }
 
   async function scanUploadedImage(file) {
@@ -2119,15 +2143,13 @@
       }
     }
 
-    // Desktop fallback: open WhatsApp contact picker (never hardcoded to registered phone, never auto-downloads locally)
+    // Desktop browsers block websites from auto-attaching .xlsx files inside WhatsApp Web; never send fake unclickable filename text!
     if (notice) {
       notice.textContent =
-        'WhatsApp contact picker opened! Desktop browsers cannot auto-attach .xlsx files inside WhatsApp Web — click "Download Excel (.xlsx) Locally" above first, then attach it in your chosen WhatsApp chat.';
+        'Desktop browsers block websites from attaching .xlsx files directly inside WhatsApp Web. Click "Download Excel (.xlsx) Locally" above, then attach that .xlsx file directly inside any WhatsApp chat.';
       notice.classList.remove('hidden');
     }
-    const waPickerUrl = `https://wa.me/?text=${encodeURIComponent(`ShelfGuard Excel Report (${payload.filename})`)}`;
-    window.open(waPickerUrl, '_blank', 'noopener');
-    showToast('Select a contact in WhatsApp, then attach your downloaded .xlsx file.');
+    showToast('Use Download Excel (.xlsx) above, then attach the file in WhatsApp.');
   }
 
   function shareAllUrgentWhatsApp() {
