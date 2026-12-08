@@ -545,7 +545,16 @@
           </div>
           <div class="form-group">
             <label for="stkCategory">Category</label>
-            <input type="text" id="stkCategory" value="Groceries" />
+            <select id="stkCategory">
+              <option value="Groceries">🛒 Groceries</option>
+              <option value="Dairy">🥛 Dairy &amp; Milk</option>
+              <option value="Medicines">💊 Medicines</option>
+              <option value="Bakery">🍞 Bakery &amp; Snacks</option>
+              <option value="Fruits & Veg">🥬 Fruits &amp; Vegetables</option>
+              <option value="Cosmetics">🧴 Cosmetics &amp; Care</option>
+              <option value="Beverages">🥤 Beverages</option>
+              <option value="Other">📦 Other</option>
+            </select>
           </div>
           <div class="form-group">
             <label for="stkDays">Shelf Life (Days)</label>
@@ -566,6 +575,7 @@
         </div>
         <div class="form-actions">
           <button type="button" class="btn btn-outline" id="btnCopyStickerCode">📋 Copy Payload</button>
+          <button type="button" class="btn btn-outline" id="btnDownloadStickerPng">⬇️ Save PNG</button>
           <button type="button" class="btn btn-primary" id="btnPrintSticker">🖨️ Print Sticker</button>
         </div>
       </div>

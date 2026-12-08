@@ -964,8 +964,44 @@
     return '';
   }
 
+  function mapOpenFoodFactsCategory(product) {
+    const tags = `${(product?.categories_tags || []).join(' ')} ${product?.categories || ''}`.toLowerCase();
+    if (/dairy|milk|cheese|paneer|yogurt|curd|butter/.test(tags)) return 'Dairy';
+    if (/bread|biscuit|bakery|cookie|cake|snack|chips|namkeen/.test(tags)) return 'Bakery';
+    if (/beverage|drink|juice|tea|coffee|soda|water/.test(tags)) return 'Beverages';
+    if (/fruit|vegetable|produce/.test(tags)) return 'Fruits & Veg';
+    if (/cosmetic|soap|shampoo|cream|lotion|oil|beauty/.test(tags)) return 'Cosmetics';
+    if (/medicine|pharma|tablet|syrup|supplement/.test(tags)) return 'Medicines';
+    return 'Groceries';
+  }
+
+  async function lookupOnlineBarcode(code) {
+    if (!/^\d{8,14}$/.test(code) || !navigator.onLine) return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    try {
+      const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json`, {
+        signal: ctrl.signal,
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const prod = data && data.status === 1 ? data.product : null;
+      const name = String(prod?.product_name || prod?.generic_name || '').trim();
+      if (!name) return null;
+      return {
+        name,
+        category: mapOpenFoodFactsCategory(prod),
+        price: '',
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // ---------- QR / Barcode Parsing & Scanning ----------
-  function handleDecodedPayload(rawText) {
+  async function handleDecodedPayload(rawText) {
     const code = String(rawText || '').trim();
     if (!code) return;
 
@@ -1001,7 +1037,17 @@
       return;
     }
 
-    const catalogHit = barcodeCatalog[code];
+    let catalogHit = barcodeCatalog[code];
+    if (!catalogHit && /^\d{8,14}$/.test(code)) {
+      showToast('Looking up barcode product name...');
+      const onlineHit = await lookupOnlineBarcode(code);
+      if (onlineHit) {
+        catalogHit = onlineHit;
+        barcodeCatalog[code] = onlineHit;
+        localStorage.setItem(CATALOG_KEY, JSON.stringify(barcodeCatalog));
+      }
+    }
+
     if (catalogHit) {
       openItemModal({
         code,
@@ -1118,7 +1164,7 @@
         };
         scanFrameId = requestAnimationFrame(tick);
       } else {
-        statusEl.textContent = 'Camera is open, but native BarcodeDetector is unavailable in this browser. Use image upload or manual/demo entry.';
+        statusEl.textContent = 'Camera is open, but native BarcodeDetector is unavailable in this browser. Upload a QR photo or enter code manually below.';
       }
     } catch (err) {
       resetScannerUi(`Camera permission denied or unavailable: ${err.message}`);
@@ -1185,7 +1231,7 @@
         // fall through
       }
     }
-    statusEl.textContent = 'Offline image decoding is not supported by this browser. Use manual code or demo presets.';
+    statusEl.textContent = 'Could not decode image in this browser. Try a clearer photo or enter barcode manually.';
   }
 
   // ---------- Automatic Notifications Engine ----------
@@ -2250,6 +2296,66 @@
     target.innerHTML = buildDeterministicCodeSvg(payload);
   }
 
+  function downloadStickerPng() {
+    const title = $('stkName').value.trim() || 'ShelfGuard Label';
+    const cat = $('stkCategory').value.trim() || 'Groceries';
+    const days = Number($('stkDays').value || 30);
+    const price = $('stkPrice').value.trim();
+    const svg = $('stkCodeGraphic').querySelector('svg');
+    if (!svg) {
+      showToast('Sticker graphic not ready.');
+      return;
+    }
+
+    const svgData = new XMLSerializer().serializeToString(svg);
+    const svgUrl = URL.createObjectURL(new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' }));
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 440;
+      canvas.height = 500;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(12, 12, canvas.width - 24, canvas.height - 24);
+
+      ctx.fillStyle = '#0f766e';
+      ctx.font = 'bold 16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('SHELFGUARD QR STICKER', canvas.width / 2, 48);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.fillText(title.slice(0, 26), canvas.width / 2, 86);
+
+      const qrSize = 260;
+      ctx.drawImage(img, (canvas.width - qrSize) / 2, 110, qrSize, qrSize);
+
+      ctx.fillStyle = '#475569';
+      ctx.font = '600 18px sans-serif';
+      ctx.fillText(`${cat} • +${days} Days${price ? ` • Rs.${price}` : ''}`, canvas.width / 2, 412);
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = '500 14px sans-serif';
+      ctx.fillText('Scan with ShelfGuard to auto-fill & track expiry', canvas.width / 2, 452);
+
+      URL.revokeObjectURL(svgUrl);
+      const a = document.createElement('a');
+      a.href = canvas.toDataURL('image/png');
+      a.download = `sticker-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
+      a.click();
+      showToast('Sticker PNG downloaded! Ready to print or share.');
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(svgUrl);
+      showToast('Could not export PNG in this browser — use Print Sticker.');
+    };
+    img.src = svgUrl;
+  }
+
   function buildDeterministicCodeSvg(text) {
     let bars = '';
     let x = 8;
@@ -2732,7 +2838,11 @@
     // Scanner Controls
     $('btnStartCamera').addEventListener('click', startCamera);
     $('btnStopCamera').addEventListener('click', stopCamera);
-    $('qrImageInput').addEventListener('change', (e) => scanUploadedImage(e.target.files[0]));
+    $('qrImageInput').addEventListener('change', (e) => {
+      const f = e.target.files[0];
+      e.target.value = '';
+      scanUploadedImage(f);
+    });
     $('btnUseCode').addEventListener('click', () => handleDecodedPayload($('manualCodeInput').value));
     // Quick Date Chips
     document.querySelectorAll('[data-days]').forEach((chip) => {
@@ -2826,7 +2936,8 @@
 
     // Sticker Inputs
     ['stkName', 'stkCategory', 'stkDays', 'stkPrice'].forEach((id) => {
-      $(id).addEventListener('input', renderStickerGraphic);
+      const ev = id === 'stkCategory' ? 'change' : 'input';
+      $(id).addEventListener(ev, renderStickerGraphic);
     });
     $('btnCopyStickerCode').addEventListener('click', async () => {
       try {
@@ -2836,6 +2947,7 @@
         showToast('Copy failed — please select and copy the payload text manually.');
       }
     });
+    $('btnDownloadStickerPng').addEventListener('click', downloadStickerPng);
     $('btnPrintSticker').addEventListener('click', () => window.print());
 
     // Settings
