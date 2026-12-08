@@ -199,7 +199,6 @@
     <section class="reminder-banner hidden" id="reminderBanner">
       <div class="reminder-text">
         <strong id="reminderHeadline">⚠️ Items expiring soon!</strong>
-        <p id="reminderDetail"></p>
         <small class="auto-status-line" id="autoAlertStatusLine">🟢 Auto-alerts scheduled daily at 09:00</small>
       </div>
       <div class="reminder-actions">
@@ -653,9 +652,10 @@
             ⬇️ Download Excel (.xlsx) Locally
           </button>
           <button type="button" class="btn btn-whatsapp btn-lg full-btn" id="btnShareExcelWhatsapp">
-            💬 Send Excel (.xlsx) on WhatsApp
+            💬 Share Excel via Phone Share / WhatsApp
           </button>
-          <small class="muted-note" style="text-align:center;">Creates Overview + a separate Excel sheet for every selected status in your picklist, sorted by Product Category.</small>
+          <div class="wa-share-notice hidden" id="waShareNotice"></div>
+          <small class="muted-note" style="text-align:center;">Creates Overview + a separate sheet for every selected status, sorted by Product Category.</small>
         </div>
       </div>
     </div>

@@ -525,10 +525,6 @@
 
     if (urgentItems.length > 0) {
       banner.classList.remove('hidden');
-      const preview = urgentItems
-        .slice(0, 3)
-        .map(({ item, st }) => `${item.name} (${st.label})`)
-        .join(', ');
       $('reminderHeadline').textContent = shop
         ? expiredCount > 0
           ? `🏪 Shop Stock Alert: ${expiredCount} expired, ${soonCount} near expiry`
@@ -536,8 +532,6 @@
         : expiredCount > 0
           ? `🏠 Home Reminder: ${expiredCount} expired, ${soonCount} expiring soon`
           : `🏠 Home Reminder: ${soonCount} item(s) expiring soon`;
-      $('reminderDetail').textContent =
-        urgentItems.length > 3 ? `${preview} +${urgentItems.length - 3} more` : preview;
       $('autoAlertStatusLine').textContent = permGranted
         ? `🟢 Auto-notifications active • Daily check at ${acct.alertTime || '09:00'}`
         : `🟡 Allow browser notifications once so alerts pop up automatically at ${acct.alertTime || '09:00'}`;
@@ -1489,6 +1483,12 @@
     const acct = getActiveAccount();
     if (!acct) return;
 
+    const notice = $('waShareNotice');
+    if (notice) {
+      notice.textContent = '';
+      notice.classList.add('hidden');
+    }
+
     const wantSet = preset === 'urgent' ? new Set(['expired', 'soon']) : new Set(['expired', 'soon', 'safe']);
     document.querySelectorAll('#exportStatusGroup input[type="checkbox"]').forEach((cb) => {
       cb.checked = wantSet.has(cb.value);
@@ -2028,6 +2028,47 @@
     return { acct, entries, bytes, sheetCount, filename, mime };
   }
 
+  function buildFilteredCsvString(acct, entries) {
+    const header = [
+      'Picklist Status',
+      'Category',
+      'Item Name',
+      'Expiry Date',
+      'Status Detail',
+      'Days Left',
+      'Qty',
+      'Unit Price (INR)',
+      'Total Value (INR)',
+      'Batch',
+      'Rack',
+      'Barcode / QR',
+      'Notes',
+    ];
+    const lines = [header.join(',')];
+    for (const { item, st } of entries) {
+      const q = Number(item.qty || 1);
+      const unit = Number(item.price || 0);
+      const stBucket = st.key === 'expired' ? 'Expired' : st.key === 'soon' ? 'Expiring Soon' : st.key === 'safe' ? 'Fresh / Safe' : 'Finished';
+      const row = [
+        stBucket,
+        item.category || 'Other',
+        item.name || '',
+        item.expiryDate || '',
+        st.label,
+        st.left === null || st.left === undefined ? '' : st.left,
+        q,
+        unit,
+        unit * q,
+        item.batch || '',
+        item.rack || '',
+        item.code || '',
+        item.notes || '',
+      ].map((v) => `"${String(v).replace(/"/g, '""')}"`);
+      lines.push(row.join(','));
+    }
+    return '\uFEFF' + lines.join('\n');
+  }
+
   function downloadFilteredExcelLocal() {
     const payload = prepareFilteredExcelPayload();
     if (!payload) return;
@@ -2039,13 +2080,16 @@
   async function shareExcelOnWhatsapp() {
     const payload = prepareFilteredExcelPayload();
     if (!payload) return;
-    const file = new File([payload.bytes], payload.filename, { type: payload.mime });
 
-    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+    const notice = $('waShareNotice');
+    if (notice) notice.classList.add('hidden');
+
+    const xlsxFile = new File([payload.bytes], payload.filename, { type: payload.mime });
+    if (navigator.share && navigator.canShare && navigator.canShare({ files: [xlsxFile] })) {
       try {
         await navigator.share({
           title: `ShelfGuard — ${payload.acct.accountName}`,
-          files: [file],
+          files: [xlsxFile],
         });
         closeModal('shareListModal');
         showToast(`Excel (.xlsx) with ${payload.sheetCount} sheets shared!`);
@@ -2055,13 +2099,34 @@
       }
     }
 
-    // Desktop / unsupported browser fallback: save .xlsx locally and open WhatsApp chat to attach file
-    downloadFile(payload.filename, payload.bytes, payload.mime);
-    const phone = normalizeWhatsapp(payload.acct?.whatsappNumber);
-    const chatUrl = phone ? `https://wa.me/${phone}` : 'https://wa.me/';
-    closeModal('shareListModal');
-    window.open(chatUrl, '_blank', 'noopener');
-    showToast(`Excel (.xlsx) saved locally! Tap Attach Document in WhatsApp to send ${payload.filename}.`);
+    // Chromium on mobile blocks .xlsx in Web Share, but permits Excel-readable .csv files directly in WhatsApp
+    const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    const csvName = payload.filename.replace(/\.xlsx$/i, '.csv');
+    const csvFile = new File([buildFilteredCsvString(payload.acct, payload.entries)], csvName, {
+      type: 'text/csv',
+    });
+    if (isMobileDevice && navigator.share && navigator.canShare && navigator.canShare({ files: [csvFile] })) {
+      try {
+        await navigator.share({
+          title: `ShelfGuard — ${payload.acct.accountName}`,
+          files: [csvFile],
+        });
+        closeModal('shareListModal');
+        showToast('Excel-compatible spreadsheet (.csv) attached for WhatsApp!');
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+
+    // Never auto-download locally or open an empty WhatsApp chat on unsupported desktop browsers
+    if (notice) {
+      notice.textContent =
+        'Desktop browsers do not allow websites to auto-attach .xlsx files directly inside WhatsApp Web. Click "Download Excel (.xlsx) Locally" above first, then attach the downloaded file inside your WhatsApp chat.';
+      notice.classList.remove('hidden');
+    } else {
+      showToast('Use Download Excel (.xlsx) above, then attach the file inside WhatsApp.');
+    }
   }
 
   function shareAllUrgentWhatsApp() {
