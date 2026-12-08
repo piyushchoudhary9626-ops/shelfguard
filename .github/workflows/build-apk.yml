@@ -31,8 +31,16 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Ensure Android SDK Licenses
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME}"
+          mkdir -p "${ANDROID_HOME}/licenses" || true
+          for f in "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "$ANDROID_HOME/tools/bin/sdkmanager"; do
+            if [ -x "$f" ]; then
+              yes | "$f" --licenses >/dev/null 2>&1 || true
+              break
+            fi
+          done
 
       - name: Install Capacitor & Generate Android Project
         run: |
