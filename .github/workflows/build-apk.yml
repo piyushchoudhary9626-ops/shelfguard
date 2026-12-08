@@ -7,6 +7,7 @@ on:
     paths:
       - 'capacitor.config.json'
       - '.github/workflows/build-apk.yml'
+      - '.github/scripts/configure-android.js'
       - 'public/icon.svg'
 
 permissions:
@@ -42,83 +43,7 @@ jobs:
       - name: Configure Icons, Permissions & Camera Support
         run: |
           sudo apt-get update && sudo apt-get install -y librsvg2-bin
-          node -e '
-            const fs = require("fs");
-            const { execSync } = require("child_process");
-
-            // Create padded SVG for Android 8+ adaptive foreground
-            const rawSvg = fs.readFileSync("public/icon.svg", "utf8");
-            const paddedSvg = rawSvg.replace("viewBox=\"0 0 512 512\"", "viewBox=\"-85 -85 682 682\"");
-            fs.writeFileSync("/tmp/icon-fg.svg", paddedSvg, "utf8");
-
-            const densities = [
-              ["mdpi", 48, 108],
-              ["hdpi", 72, 162],
-              ["xhdpi", 96, 216],
-              ["xxhdpi", 144, 324],
-              ["xxxhdpi", 192, 432],
-            ];
-            for (const [d, size, fgSize] of densities) {
-              const dir = `android/app/src/main/res/mipmap-${d}`;
-              if (fs.existsSync(dir)) {
-                execSync(`rsvg-convert -w ${size} -h ${size} public/icon.svg -o "${dir}/ic_launcher.png"`);
-                execSync(`rsvg-convert -w ${size} -h ${size} public/icon.svg -o "${dir}/ic_launcher_round.png"`);
-                execSync(`rsvg-convert -w ${fgSize} -h ${fgSize} /tmp/icon-fg.svg -o "${dir}/ic_launcher_foreground.png"`);
-              }
-            }
-
-            const bgPath = "android/app/src/main/res/values/ic_launcher_background.xml";
-            const fsPath = require("path");
-            // Remove any default drawable/mipmap background/foreground XMLs so there are zero duplicate resources
-            for (const sub of ["drawable", "drawable-v24"]) {
-              for (const fname of ["ic_launcher_background.xml", "ic_launcher_foreground.xml"]) {
-                const p = fsPath.join("android/app/src/main/res", sub, fname);
-                if (fs.existsSync(p)) fs.unlinkSync(p);
-              }
-            }
-            fs.mkdirSync(fsPath.dirname(bgPath), { recursive: true });
-            fs.writeFileSync(bgPath, `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0f766e</color>\n</resources>\n`);
-
-            const anydpiDir = "android/app/src/main/res/mipmap-anydpi-v26";
-            fs.mkdirSync(anydpiDir, { recursive: true });
-            const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n`;
-            fs.writeFileSync(fsPath.join(anydpiDir, "ic_launcher.xml"), adaptiveXml);
-            fs.writeFileSync(fsPath.join(anydpiDir, "ic_launcher_round.xml"), adaptiveXml);
-
-            const manifestPath = "android/app/src/main/AndroidManifest.xml";
-            let manifest = fs.readFileSync(manifestPath, "utf8");
-            const perms = [
-              `<uses-permission android:name="android.permission.CAMERA" />`,
-              `<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />`,
-              `<uses-feature android:name="android.hardware.camera" android:required="false" />`,
-            ].filter((p) => !manifest.includes(p)).join("\n    ");
-            if (perms) {
-              manifest = manifest.replace("</manifest>", `    ${perms}\n</manifest>`);
-              fs.writeFileSync(manifestPath, manifest, "utf8");
-            }
-
-            const mainActPath = "android/app/src/main/java/in/shelfguard/app/MainActivity.java";
-            fs.writeFileSync(mainActPath, `package in.shelfguard.app;
-
-import android.Manifest;
-import android.content.pm.PackageManager;
-import android.os.Build;
-import android.os.Bundle;
-import com.getcapacitor.BridgeActivity;
-
-public class MainActivity extends BridgeActivity {
-    @Override
-    public void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.CAMERA}, 1001);
-            }
-        }
-    }
-}
-`, "utf8");
-          '
+          node .github/scripts/configure-android.js
 
       - name: Build Installable APK
         run: |
