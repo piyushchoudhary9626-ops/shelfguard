@@ -94,6 +94,22 @@
 
     <section class="admin-panel" style="margin-top: 14px;">
       <div class="list-section-head">
+        <h2 class="list-section-title">💬 WhatsApp Cloud Automation (24×7)</h2>
+        <span class="list-count-pill" id="adminWaStatus">Checking...</span>
+      </div>
+      <p class="muted-note" id="adminWaGuide" style="margin: 0 0 10px;">
+        For 24×7 automated morning WhatsApp alerts: deploy <code>server.js</code> on Render (using <code>render.yaml</code>) with <code>SUPABASE_URL</code>, <code>SUPABASE_SERVICE_ROLE_KEY</code>, <code>WHATSAPP_TOKEN</code>, and <code>WHATSAPP_PHONE_NUMBER_ID</code>, then set <code>BACKEND_URL</code> in <code>config.js</code>.
+      </p>
+      <div class="admin-pin-row">
+        <input type="tel" id="adminTestWaPhone" placeholder="Test WhatsApp number (e.g. 9198XXXXXXXX)" />
+        <button type="button" class="btn btn-sm btn-whatsapp" id="btnAdminTestWa">🧪 Send Test WhatsApp</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btnAdminRunSweep">▶️ Run Expiry Sweep Now</button>
+      </div>
+      <p class="muted-note hidden" id="adminWaResult" style="margin: 8px 0 0;"></p>
+    </section>
+
+    <section class="admin-panel" style="margin-top: 14px;">
+      <div class="list-section-head">
         <h2 class="list-section-title">⭐ User Ratings &amp; Feedback</h2>
         <span class="list-count-pill" id="adminAvgRatingBadge">0 ratings</span>
       </div>

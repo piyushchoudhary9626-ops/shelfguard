@@ -65,6 +65,8 @@ function normalizeUser(u) {
     lastAlertDate: String(u?.lastAlertDate || ''),
     lastAlertSignature: String(u?.lastAlertSignature || ''),
     alertLogs: Array.isArray(u?.alertLogs) ? u.alertLogs.slice(0, 30) : [],
+    isPro: Boolean(u?.isPro),
+    proPlan: String(u?.proPlan || ''),
     createdAt: String(u?.createdAt || new Date().toISOString()),
     items: Array.isArray(u?.items) ? u.items : [],
     history: Array.isArray(u?.history) ? u.history : [],

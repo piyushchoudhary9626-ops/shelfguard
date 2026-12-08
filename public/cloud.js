@@ -115,6 +115,19 @@
       const hash = await sha256Hex(passcode);
       return rpc('sg_admin_ratings', { p_passcode_hash: hash });
     },
+    checkProStatus: async (accountId) => {
+      if (!accountId) return { ok: false, isPro: false };
+      return rpc('sg_check_pro', { p_account_id: String(accountId) });
+    },
+    adminSetPro: async (passcode, accountId, isPro, plan = 'monthly') => {
+      const hash = await sha256Hex(passcode);
+      return rpc('sg_admin_set_pro', {
+        p_passcode_hash: hash,
+        p_account_id: String(accountId || ''),
+        p_is_pro: Boolean(isPro),
+        p_plan: String(plan || 'monthly'),
+      });
+    },
     adminSetPasscode: async (oldPasscode, newPasscode) => {
       const oldHash = await sha256Hex(oldPasscode);
       const newHash = await sha256Hex(newPasscode);

@@ -78,6 +78,8 @@
       lastAlertDate: String(u?.lastAlertDate || ''),
       lastAlertSignature: String(u?.lastAlertSignature || ''),
       alertLogs: Array.isArray(u?.alertLogs) ? u.alertLogs.slice(0, 30) : [],
+      isPro: Boolean(u?.isPro),
+      proPlan: String(u?.proPlan || ''),
       createdAt: String(u?.createdAt || new Date().toISOString()),
       items: Array.isArray(u?.items) ? u.items : [],
       history: Array.isArray(u?.history) ? u.history : [],
@@ -248,6 +250,21 @@
       }
     } catch {
       // Ignore when served without Node backend
+    }
+
+    const active = getActiveAccount();
+    if (active && cloudEnabled() && window.ShelfGuardCloud?.checkProStatus) {
+      try {
+        const proRes = await window.ShelfGuardCloud.checkProStatus(active.id);
+        if (proRes && proRes.ok && Boolean(proRes.isPro) !== Boolean(active.isPro)) {
+          active.isPro = Boolean(proRes.isPro);
+          active.proPlan = proRes.proPlan || active.proPlan || '';
+          saveStore(false);
+          render();
+        }
+      } catch {
+        // Ignore if sg_check_pro SQL is not created yet
+      }
     }
   }
 
@@ -537,6 +554,7 @@
     mnavBadge.classList.toggle('hidden', urgentTotal === 0);
 
     syncMobileNavActive();
+    syncProUi(acct);
     renderList();
   }
 
@@ -1406,6 +1424,12 @@
   function openAlertsCenter() {
     const acct = getActiveAccount();
     if (!acct) return;
+
+    const noteEl = $('waTestNote');
+    if (noteEl) {
+      noteEl.textContent = '';
+      noteEl.classList.add('hidden');
+    }
 
     const perm = 'Notification' in window ? Notification.permission : 'unsupported';
     $('engineBrowserStatus').textContent =
@@ -2444,6 +2468,141 @@
     $('stkPrice').value = item.price || '';
     renderStickerGraphic();
     openModal('stickerModal');
+  }
+
+  let selectedProPlan = 'monthly';
+  let adsenseScriptLoaded = false;
+
+  function syncProUi(acct) {
+    const isPro = Boolean(acct && acct.isPro);
+    const adBar = $('adBannerBar');
+    if (adBar) {
+      adBar.classList.toggle('hidden', isPro || !acct);
+    }
+
+    const cfg = window.SHELFGUARD_CONFIG || {};
+    const monthly = Number(cfg.PRO_MONTHLY_INR || 99);
+    const badge = $('drawerProBadge');
+    if (badge) {
+      badge.textContent = isPro ? 'PRO ACTIVE' : `₹${monthly}`;
+      badge.classList.toggle('is-pro', isPro);
+    }
+
+    if (!isPro && acct && cfg.ADSENSE_CLIENT && cfg.ADSENSE_SLOT && !adsenseScriptLoaded) {
+      adsenseScriptLoaded = true;
+      const adContent = $('adBannerContent');
+      if (adContent) {
+        const ins = document.createElement('ins');
+        ins.className = 'adsbygoogle';
+        ins.style.display = 'block';
+        ins.setAttribute('data-ad-client', cfg.ADSENSE_CLIENT);
+        ins.setAttribute('data-ad-slot', cfg.ADSENSE_SLOT);
+        ins.setAttribute('data-ad-format', 'auto');
+        ins.setAttribute('data-full-width-responsive', 'true');
+        adContent.innerHTML = '';
+        adContent.appendChild(ins);
+        const s = document.createElement('script');
+        s.async = true;
+        s.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(cfg.ADSENSE_CLIENT)}`;
+        s.crossOrigin = 'anonymous';
+        s.onload = () => {
+          try {
+            (window.adsbygoogle = window.adsbygoogle || []).push({});
+          } catch {
+            // ignore adblocker
+          }
+        };
+        document.head.appendChild(s);
+      }
+    }
+  }
+
+  function updateProPlanSelection(plan) {
+    selectedProPlan = plan === 'yearly' ? 'yearly' : 'monthly';
+    const cfg = window.SHELFGUARD_CONFIG || {};
+    const monthly = Number(cfg.PRO_MONTHLY_INR || 99);
+    const yearly = Number(cfg.PRO_YEARLY_INR || 799);
+    $('proMonthlyPriceText').textContent = `₹${monthly} / month`;
+    $('proYearlyPriceText').textContent = `₹${yearly} / year`;
+
+    document.querySelectorAll('[data-pro-plan]').forEach((card) => {
+      card.classList.toggle('active', card.dataset.proPlan === selectedProPlan);
+    });
+    const payAmt = selectedProPlan === 'yearly' ? yearly : monthly;
+    $('btnPayGoPro').textContent = `💳 Pay ₹${payAmt} & Remove Ads`;
+  }
+
+  function openProUpgradeModal() {
+    const acct = getActiveAccount();
+    const isPro = Boolean(acct && acct.isPro);
+    $('proActiveBanner').classList.toggle('hidden', !isPro);
+    $('proPurchaseSection').classList.toggle('hidden', isPro);
+    $('proPaymentNotice').classList.add('hidden');
+    updateProPlanSelection(selectedProPlan);
+    openModal('proUpgradeModal');
+  }
+
+  function handleProCheckout() {
+    const cfg = window.SHELFGUARD_CONFIG || {};
+    const notice = $('proPaymentNotice');
+    const payUrl = String(cfg.RAZORPAY_PAYMENT_LINK || '').trim();
+    const playUrl = String(cfg.PLAY_STORE_URL || '').trim();
+
+    if (payUrl) {
+      window.open(payUrl, '_blank', 'noopener');
+      notice.textContent =
+        'Payment page opened! After completing payment, your Pro Ad-Free plan will be activated by Admin / webhook.';
+      notice.classList.remove('hidden');
+      return;
+    }
+
+    if (playUrl && /Android/i.test(navigator.userAgent || '')) {
+      window.open(playUrl, '_blank', 'noopener');
+      notice.textContent = 'Opening Google Play Store for Pro subscription.';
+      notice.classList.remove('hidden');
+      return;
+    }
+
+    notice.textContent =
+      'Payment link not configured yet. Add RAZORPAY_PAYMENT_LINK in config.js (or Google Play Billing in Android build), or ask Admin to grant Pro after UPI payment.';
+    notice.classList.remove('hidden');
+  }
+
+  async function sendTestWhatsappFromModal() {
+    const acct = getActiveAccount();
+    if (!acct) return;
+    const noteEl = $('waTestNote');
+    const phone = normalizeWhatsapp(acct.whatsappNumber);
+    if (!phone) {
+      showToast('Add a valid WhatsApp number in Account Settings first.');
+      return;
+    }
+    if (!serverHealth.online || !serverHealth.whatsappCloudConfigured) {
+      noteEl.textContent =
+        'WhatsApp Auto-Sender server is not connected yet. Deploy server.js (e.g. on Render using render.yaml) with WHATSAPP_TOKEN & WHATSAPP_PHONE_NUMBER_ID, and set BACKEND_URL in config.js.';
+      noteEl.classList.remove('hidden');
+      return;
+    }
+
+    try {
+      const res = await fetch(`${apiBase()}/api/whatsapp/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: phone, accountName: acct.accountName }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        noteEl.textContent = `✅ Test WhatsApp sent to +${phone}!`;
+        noteEl.classList.remove('hidden');
+        showToast('Test WhatsApp sent!');
+      } else {
+        noteEl.textContent = `WhatsApp API error: ${data.reason || data.error || 'Check Meta token & test number'}`;
+        noteEl.classList.remove('hidden');
+      }
+    } catch (err) {
+      noteEl.textContent = `Could not reach backend server: ${err.message}`;
+      noteEl.classList.remove('hidden');
+    }
   }
 
   // ---------- Toast ----------
@@ -3535,6 +3694,8 @@
           openModal('stickerModal');
         } else if (action === 'switch') {
           openAccountSwitcherModal();
+        } else if (action === 'pro') {
+          openProUpgradeModal();
         } else if (action === 'settings') {
           openSettingsModal();
         } else if (action === 'rate') {
@@ -3576,6 +3737,13 @@
     document.querySelectorAll('#ratingStarsGroup .star-btn').forEach((btn) => {
       btn.addEventListener('click', () => setSelectedStars(Number(btn.dataset.star)));
     });
+    $('btnTestWhatsappAlert').addEventListener('click', sendTestWhatsappFromModal);
+    $('btnAdUpgrade').addEventListener('click', openProUpgradeModal);
+    document.querySelectorAll('[data-pro-plan]').forEach((btn) => {
+      btn.addEventListener('click', () => updateProPlanSelection(btn.dataset.proPlan));
+    });
+    $('btnPayGoPro').addEventListener('click', handleProCheckout);
+
     $('btnSubmitAppRating').addEventListener('click', async () => {
       const feedback = $('rateFeedbackInput').value.trim();
       const acct = getActiveAccount();

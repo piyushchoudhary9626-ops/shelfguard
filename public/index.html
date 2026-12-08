@@ -302,6 +302,13 @@
         </div>
       </div>
       <div id="itemsList" class="items-list"></div>
+      <div id="adBannerBar" class="ad-banner-bar hidden" aria-label="Sponsored Ad">
+        <div class="ad-banner-inner" id="adBannerContent">
+          <span class="ad-tag">AD</span>
+          <span class="ad-copy">Go Ad-Free &amp; unlock 24×7 WhatsApp alerts with ShelfGuard Pro.</span>
+          <button type="button" class="btn btn-sm btn-warning" id="btnAdUpgrade">👑 Remove Ads</button>
+        </div>
+      </div>
       <div id="paginationBar" class="pagination-bar hidden">
         <span class="pagination-info" id="paginationInfo">Showing 0–0 of 0</span>
         <div class="pagination-controls">
@@ -697,9 +704,11 @@
             <strong id="engineScheduleTime">09:00</strong>
           </div>
         </div>
-        <div class="form-actions" style="justify-content: flex-start; margin: 10px 0 14px;">
+        <div class="form-actions" style="justify-content: flex-start; margin: 10px 0 8px;">
           <button type="button" class="btn btn-sm btn-primary hidden" id="btnModalAllowPush">🔔 Enable Browser Auto-Notifications</button>
+          <button type="button" class="btn btn-sm btn-whatsapp" id="btnTestWhatsappAlert">💬 Send Test WhatsApp</button>
         </div>
+        <div class="wa-share-notice hidden" id="waTestNote" style="margin-bottom: 12px;"></div>
         <p class="presets-title">Recent Automatically Triggered Alerts:</p>
         <div id="alertLogsList" class="alert-logs-list"></div>
       </div>
@@ -810,6 +819,11 @@
       <button type="button" class="drawer-item" data-drawer-action="import"><span>📥</span><span>Import Items (Excel / CSV)</span></button>
       <button type="button" class="drawer-item" data-drawer-action="export"><span>📊</span><span>Export / Share Excel</span></button>
       <button type="button" class="drawer-item" data-drawer-action="switch"><span>👤</span><span>Switch Account</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="pro">
+        <span>👑</span>
+        <span style="flex:1;">Go Ad-Free (Pro)</span>
+        <span class="drawer-pro-pill" id="drawerProBadge">₹99</span>
+      </button>
       <button type="button" class="drawer-item" data-drawer-action="settings"><span>⚙️</span><span>Account Settings</span></button>
 
       <div class="drawer-divider"></div>
@@ -879,6 +893,52 @@
           <a class="btn btn-outline hidden" id="btnRatePlayStore" target="_blank" rel="noopener">▶️ Rate on Play Store</a>
           <button type="button" class="btn btn-outline" data-close="rateAppModal">Cancel</button>
           <button type="button" class="btn btn-primary" id="btnSubmitAppRating">Submit Rating</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Go Ad-Free / Pro Upgrade Modal -->
+  <div class="modal hidden" id="proUpgradeModal" role="dialog" aria-modal="true" aria-labelledby="proUpgradeTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="proUpgradeTitle">👑 ShelfGuard Pro — Ad-Free</h2>
+        <button type="button" class="close-btn" data-close="proUpgradeModal">&times;</button>
+      </div>
+      <div class="modal-body export-modal-body">
+        <div class="pro-active-banner hidden" id="proActiveBanner">
+          <strong>👑 ShelfGuard Pro is Active!</strong>
+          <small>All ads are turned off for your account.</small>
+        </div>
+
+        <div id="proPurchaseSection" class="export-section">
+          <div class="pro-plan-grid" id="proPlanGrid">
+            <button type="button" class="pro-plan-card active" data-pro-plan="monthly">
+              <strong>Monthly Plan</strong>
+              <span class="pro-price" id="proMonthlyPriceText">₹99 / month</span>
+              <small>Ad-free + WhatsApp alerts</small>
+            </button>
+            <button type="button" class="pro-plan-card" data-pro-plan="yearly">
+              <strong>Yearly Saver</strong>
+              <span class="pro-price" id="proYearlyPriceText">₹799 / year</span>
+              <small>Save 33% • Best for Shops</small>
+            </button>
+          </div>
+
+          <ul class="pro-perks-list">
+            <li>🚫 Zero Ads across Dashboard &amp; Reports</li>
+            <li>💬 24×7 Automated Morning WhatsApp Stock Alerts</li>
+            <li>📊 Unlimited Items, Barcodes &amp; Multi-Sheet Excel</li>
+          </ul>
+
+          <div class="wa-share-notice hidden" id="proPaymentNotice"></div>
+
+          <button type="button" class="btn btn-warning btn-lg full-btn" id="btnPayGoPro">
+            💳 Pay ₹99 &amp; Remove Ads
+          </button>
+          <small class="muted-note" style="text-align:center; margin:4px 0 0;">
+            Paid via UPI / Razorpay / Play Store? Your Pro status activates across your account automatically.
+          </small>
         </div>
       </div>
     </div>

@@ -1796,6 +1796,128 @@ body {
   transform: scale(1.06);
 }
 
+/* Ads Banner & Pro Ad-Free Plan */
+.ad-banner-bar {
+  margin-top: 14px;
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border: 1px solid #fde68a;
+  border-radius: 14px;
+  padding: 10px 14px;
+  box-shadow: var(--shadow-sm);
+}
+
+.ad-banner-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ad-tag {
+  background: #0f172a;
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 6px;
+  letter-spacing: 0.05em;
+}
+
+.ad-copy {
+  flex: 1;
+  min-width: 180px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #78350f;
+}
+
+.drawer-pro-pill {
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+  font-size: 0.7rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.drawer-pro-pill.is-pro {
+  background: #dcfce7;
+  color: #166534;
+  border-color: #86efac;
+}
+
+.pro-active-banner {
+  background: #dcfce7;
+  border: 1px solid #86efac;
+  color: #166534;
+  border-radius: 14px;
+  padding: 14px;
+  text-align: center;
+}
+
+.pro-active-banner strong {
+  display: block;
+  font-size: 1rem;
+  margin-bottom: 3px;
+}
+
+.pro-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pro-plan-card {
+  text-align: left;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  border-radius: 14px;
+  padding: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+}
+
+.pro-plan-card strong {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.pro-plan-card .pro-price {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.pro-plan-card small {
+  font-size: 0.72rem;
+  color: var(--primary-hover);
+  font-weight: 600;
+}
+
+.pro-plan-card.active {
+  border-color: #f59e0b;
+  background: #fffbeb;
+  box-shadow: 0 4px 12px rgba(245, 158, 11, 0.16);
+}
+
+.pro-perks-list {
+  margin: 4px 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+@media (max-width: 480px) {
+  .pro-plan-grid { grid-template-columns: 1fr; }
+}
+
 .wa-share-notice {
   background: #fffbeb;
   border: 1px solid #fde68a;

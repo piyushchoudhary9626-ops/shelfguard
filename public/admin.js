@@ -153,15 +153,74 @@
         const row = document.createElement('div');
         row.className = 'admin-user-row';
         const badge = u.type === 'shop' ? '🏪 Shop' : '🏠 Home';
+        const proBadge = u.isPro ? ' • 👑 PRO' : '';
         const joined = u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-IN') : 'N/A';
-        row.innerHTML = `
-          <div>
-            <strong>${escapeHtml(u.accountName)} • ${badge}</strong>
-            <small>WhatsApp: +${escapeHtml(u.whatsappNumber)} • Alert: ${escapeHtml(u.alertTime || '09:00')} • Joined ${joined}</small>
-          </div>
-          <span class="list-count-pill">${u.activeItems ?? 0} active • ${u.alertCount ?? 0} alerts</span>
+
+        const infoDiv = document.createElement('div');
+        infoDiv.innerHTML = `
+          <strong>${escapeHtml(u.accountName)} • ${badge}${proBadge}</strong>
+          <small>WhatsApp: +${escapeHtml(u.whatsappNumber)} • Alert: ${escapeHtml(u.alertTime || '09:00')} • Joined ${joined}</small>
         `;
+
+        const rightBox = document.createElement('div');
+        rightBox.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+        const countPill = document.createElement('span');
+        countPill.className = 'list-count-pill';
+        countPill.textContent = `${u.activeItems ?? 0} active • ${u.alertCount ?? 0} alerts`;
+        rightBox.appendChild(countPill);
+
+        const proBtn = document.createElement('button');
+        proBtn.type = 'button';
+        proBtn.className = u.isPro ? 'btn btn-sm btn-outline' : 'btn btn-sm btn-warning';
+        proBtn.textContent = u.isPro ? 'Revoke Pro' : '👑 Grant Pro';
+        proBtn.addEventListener('click', async () => {
+          const pass = sessionStorage.getItem(ADMIN_PASS_TEMP) || '';
+          if (cloudEnabled() && window.ShelfGuardCloud?.adminSetPro) {
+            const res = await window.ShelfGuardCloud.adminSetPro(pass, u.id, !u.isPro, 'monthly');
+            if (res && res.ok) {
+              showToast(`${u.accountName} is now ${!u.isPro ? 'PRO (Ad-Free)' : 'Free plan'}!`);
+              renderDashboard();
+              return;
+            }
+            showToast(res?.error ? `Run Pro SQL in Supabase first (${res.error})` : 'Could not update Pro status.');
+            return;
+          }
+          try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              const match = (parsed.users || []).find((x) => x.id === u.id);
+              if (match) {
+                match.isPro = !u.isPro;
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+                showToast(`${u.accountName} updated locally!`);
+                renderDashboard();
+              }
+            }
+          } catch {
+            showToast('Could not update local Pro status.');
+          }
+        });
+        rightBox.appendChild(proBtn);
+
+        row.appendChild(infoDiv);
+        row.appendChild(rightBox);
         listEl.appendChild(row);
+      }
+    }
+
+    const waBadge = $('adminWaStatus');
+    if (waBadge) {
+      try {
+        const hRes = await fetch(`${backendBase()}/api/health`);
+        if (hRes.ok) {
+          const h = await hRes.json();
+          waBadge.textContent = h.whatsappCloudConfigured ? '🟢 WhatsApp API Live' : '🟡 Backend Live (Add WHATSAPP_TOKEN)';
+        } else {
+          waBadge.textContent = '🟡 Static Mode';
+        }
+      } catch {
+        waBadge.textContent = '🟡 Backend Not Linked';
       }
     }
 
@@ -269,6 +328,41 @@
   $('btnAdminRefresh').addEventListener('click', async () => {
     await renderDashboard();
     showToast('Analytics refreshed.');
+  });
+
+  $('btnAdminTestWa').addEventListener('click', async () => {
+    const phone = $('adminTestWaPhone').value.trim();
+    const out = $('adminWaResult');
+    if (!phone) {
+      showToast('Enter a WhatsApp number to test.');
+      return;
+    }
+    try {
+      const res = await fetch(`${backendBase()}/api/whatsapp/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: phone, accountName: 'ShelfGuard Admin Test' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      out.textContent = res.ok && data.ok ? `✅ Sent test WhatsApp to ${phone}!` : `❌ ${data.reason || data.error || 'WHATSAPP_TOKEN not set on backend'}`;
+      out.classList.remove('hidden');
+    } catch {
+      out.textContent = '❌ Backend server not reachable. Deploy server.js and set BACKEND_URL in config.js.';
+      out.classList.remove('hidden');
+    }
+  });
+
+  $('btnAdminRunSweep').addEventListener('click', async () => {
+    const out = $('adminWaResult');
+    try {
+      const res = await fetch(`${backendBase()}/api/alerts/sweep`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await res.json().catch(() => ({}));
+      out.textContent = res.ok && data.ok ? `✅ Sweep checked (${(data.triggered || []).length} alert(s) triggered).` : `❌ ${data.error || 'Sweep failed'}`;
+      out.classList.remove('hidden');
+    } catch {
+      out.textContent = '❌ Backend server not reachable. Deploy server.js and set BACKEND_URL in config.js.';
+      out.classList.remove('hidden');
+    }
   });
 
   $('btnAdminLogout').addEventListener('click', () => {
