@@ -1325,6 +1325,13 @@
     return { stText, rangeText };
   }
 
+  const EXPORT_STATUS_TABS = [
+    { key: 'expired', sheetName: 'Expired', label: 'Expired' },
+    { key: 'soon', sheetName: 'Expiring Soon', label: 'Expiring Soon' },
+    { key: 'safe', sheetName: 'Fresh Safe', label: 'Fresh / Safe' },
+    { key: 'history', sheetName: 'Finished', label: 'Finished' },
+  ];
+
   function updateExportPreview() {
     const acct = getActiveAccount();
     if (!acct) return;
@@ -1345,14 +1352,15 @@
 
     const { statuses, dateFrom, dateTo } = readExportModalFilterState();
     const matched = getExportEntriesForAccount(acct, statuses, dateFrom, dateTo);
-    const groups = groupEntriesByCategory(matched);
+    const statusSet = new Set(statuses);
+    const selectedTabs = EXPORT_STATUS_TABS.filter((t) => statusSet.has(t.key));
 
     const summaryEl = $('shareListSummary');
     const pillsEl = $('exportSheetsPreview');
     pillsEl.innerHTML = '';
 
-    if (matched.length === 0) {
-      summaryEl.textContent = 'No items match the selected status & date filter.';
+    if (selectedTabs.length === 0) {
+      summaryEl.textContent = 'Select at least one status from the picklist above.';
       $('btnShareExcel').disabled = true;
       $('btnShareExcelWhatsapp').disabled = true;
       return;
@@ -1360,17 +1368,18 @@
 
     $('btnShareExcel').disabled = false;
     $('btnShareExcelWhatsapp').disabled = false;
-    summaryEl.textContent = `${matched.length} item(s) ready • ${groups.length} category Excel sheet(s) + Overview tab`;
+    summaryEl.textContent = `${matched.length} item(s) matched • Overview + ${selectedTabs.length} picklist sheet(s)`;
 
     const overviewPill = document.createElement('span');
     overviewPill.className = 'sheet-tab-pill';
     overviewPill.textContent = 'Overview';
     pillsEl.appendChild(overviewPill);
 
-    for (const [cat, list] of groups) {
+    for (const tab of selectedTabs) {
+      const count = matched.filter((e) => e.st.key === tab.key).length;
       const pill = document.createElement('span');
       pill.className = 'sheet-tab-pill';
-      pill.textContent = `${cat} (${list.length})`;
+      pill.textContent = `${tab.label} (${count})`;
       pillsEl.appendChild(pill);
     }
   }
@@ -1577,36 +1586,91 @@
     return out;
   }
 
-  function buildMultiSheetXlsx(acct, entries, filterMeta) {
-    const groups = groupEntriesByCategory(entries);
+  function buildMultiSheetXlsx(acct, entries, filterMeta, statuses) {
+    const statusSet = new Set(statuses && statuses.length ? statuses : EXPORT_STATUS_TABS.map((t) => t.key));
+    const selectedTabs = EXPORT_STATUS_TABS.filter((t) => statusSet.has(t.key));
+    const categoryGroups = groupEntriesByCategory(entries);
     const usedNames = new Set();
     const sheets = [];
 
     const overviewName = sanitizeSheetName('Overview', usedNames);
-    const categorySheetMeta = groups.map(([cat, list]) => ({
-      cat,
-      list,
-      sheetName: sanitizeSheetName(cat, usedNames),
-    }));
+    const statusSheetMeta = selectedTabs.map((tab) => {
+      const list = entries
+        .filter((e) => e.st.key === tab.key)
+        .sort((a, b) => {
+          const catCmp = String(a.item.category || 'Other').localeCompare(String(b.item.category || 'Other'));
+          if (catCmp !== 0) return catCmp;
+          const la = a.st.left === null || a.st.left === undefined ? Number.POSITIVE_INFINITY : a.st.left;
+          const lb = b.st.left === null || b.st.left === undefined ? Number.POSITIVE_INFINITY : b.st.left;
+          if (la !== lb) return la - lb;
+          return String(a.item.name || '').localeCompare(String(b.item.name || ''));
+        });
+      return {
+        ...tab,
+        list,
+        sheetName: sanitizeSheetName(tab.sheetName, usedNames),
+      };
+    });
 
-    // Overview Sheet
+    // Overview Sheet (Picklist Sheets Summary + Product Category Breakdown)
     const { stText, rangeText } = filterMeta;
     const overviewRows = [
       [{ v: `ShelfGuard Report — ${acct.accountName}`, s: 1 }],
-      [{ v: `Status: ${stText} | Date Range: ${rangeText} | Generated: ${formatDateInput(todayLocal())}`, s: 5 }],
+      [{ v: `Picklist Sheets: ${stText} | Date Range: ${rangeText} | Generated: ${formatDateInput(todayLocal())}`, s: 5 }],
       [],
+      [{ v: '1. Selected Picklist Sheets Summary', s: 5 }],
       [
-        { v: 'Category', s: 2 },
         { v: 'Excel Sheet Tab', s: 2 },
-        { v: 'Expired', s: 2 },
-        { v: 'Expiring Soon', s: 2 },
-        { v: 'Fresh / Safe', s: 2 },
-        { v: 'Finished', s: 2 },
-        { v: 'Total Items', s: 2 },
+        { v: 'Picklist Status', s: 2 },
+        { v: 'Items Count', s: 2 },
         { v: 'Total Qty', s: 2 },
         { v: 'Stock Value (INR)', s: 2 },
       ],
     ];
+
+    let sumItems = 0;
+    let sumQty = 0;
+    let sumVal = 0;
+    for (const meta of statusSheetMeta) {
+      let tQty = 0;
+      let tVal = 0;
+      for (const { item } of meta.list) {
+        const q = Number(item.qty || 1);
+        tQty += q;
+        tVal += Number(item.price || 0) * q;
+      }
+      sumItems += meta.list.length;
+      sumQty += tQty;
+      sumVal += tVal;
+      const stStyle = meta.key === 'expired' ? 3 : meta.key === 'soon' ? 4 : meta.key === 'safe' ? 7 : 8;
+      overviewRows.push([
+        { v: meta.sheetName, s: 0 },
+        { v: meta.label, s: stStyle },
+        { v: meta.list.length, s: 0 },
+        { v: tQty, s: 0 },
+        { v: tVal, s: 0 },
+      ]);
+    }
+    overviewRows.push([
+      { v: 'TOTAL', s: 6 },
+      { v: `${statusSheetMeta.length} Picklist Sheets`, s: 6 },
+      { v: sumItems, s: 6 },
+      { v: sumQty, s: 6 },
+      { v: sumVal, s: 6 },
+    ]);
+
+    overviewRows.push([]);
+    overviewRows.push([{ v: '2. Product Category Breakdown', s: 5 }]);
+    overviewRows.push([
+      { v: 'Product Category', s: 2 },
+      { v: 'Expired', s: 2 },
+      { v: 'Expiring Soon', s: 2 },
+      { v: 'Fresh / Safe', s: 2 },
+      { v: 'Finished', s: 2 },
+      { v: 'Total Items', s: 2 },
+      { v: 'Total Qty', s: 2 },
+      { v: 'Stock Value (INR)', s: 2 },
+    ]);
 
     let gExp = 0;
     let gSoon = 0;
@@ -1616,73 +1680,70 @@
     let gQty = 0;
     let gVal = 0;
 
-    for (const meta of categorySheetMeta) {
-      let cExp = 0;
-      let cSoon = 0;
-      let cSafe = 0;
-      let cHist = 0;
-      let cQty = 0;
-      let cVal = 0;
-      for (const { item, st } of meta.list) {
-        if (st.key === 'expired') cExp++;
-        else if (st.key === 'soon') cSoon++;
-        else if (st.key === 'safe') cSafe++;
-        else cHist++;
-        const q = Number(item.qty || 1);
-        cQty += q;
-        cVal += Number(item.price || 0) * q;
-      }
-      gExp += cExp;
-      gSoon += cSoon;
-      gSafe += cSafe;
-      gHist += cHist;
-      gItems += meta.list.length;
-      gQty += cQty;
-      gVal += cVal;
+    if (categoryGroups.length === 0) {
+      overviewRows.push([{ v: 'No matching items in selected statuses / dates.', s: 0 }]);
+    } else {
+      for (const [cat, list] of categoryGroups) {
+        let cExp = 0;
+        let cSoon = 0;
+        let cSafe = 0;
+        let cHist = 0;
+        let cQty = 0;
+        let cVal = 0;
+        for (const { item, st } of list) {
+          if (st.key === 'expired') cExp++;
+          else if (st.key === 'soon') cSoon++;
+          else if (st.key === 'safe') cSafe++;
+          else cHist++;
+          const q = Number(item.qty || 1);
+          cQty += q;
+          cVal += Number(item.price || 0) * q;
+        }
+        gExp += cExp;
+        gSoon += cSoon;
+        gSafe += cSafe;
+        gHist += cHist;
+        gItems += list.length;
+        gQty += cQty;
+        gVal += cVal;
 
+        overviewRows.push([
+          { v: cat, s: 0 },
+          { v: cExp, s: cExp > 0 ? 3 : 0 },
+          { v: cSoon, s: cSoon > 0 ? 4 : 0 },
+          { v: cSafe, s: cSafe > 0 ? 7 : 0 },
+          { v: cHist, s: 0 },
+          { v: list.length, s: 0 },
+          { v: cQty, s: 0 },
+          { v: cVal, s: 0 },
+        ]);
+      }
       overviewRows.push([
-        { v: meta.cat, s: 0 },
-        { v: meta.sheetName, s: 0 },
-        { v: cExp, s: cExp > 0 ? 3 : 0 },
-        { v: cSoon, s: cSoon > 0 ? 4 : 0 },
-        { v: cSafe, s: cSafe > 0 ? 7 : 0 },
-        { v: cHist, s: 0 },
-        { v: meta.list.length, s: 0 },
-        { v: cQty, s: 0 },
-        { v: cVal, s: 0 },
+        { v: 'GRAND TOTAL', s: 6 },
+        { v: gExp, s: 6 },
+        { v: gSoon, s: 6 },
+        { v: gSafe, s: 6 },
+        { v: gHist, s: 6 },
+        { v: gItems, s: 6 },
+        { v: gQty, s: 6 },
+        { v: gVal, s: 6 },
       ]);
     }
 
-    overviewRows.push([
-      { v: 'GRAND TOTAL', s: 6 },
-      { v: `${categorySheetMeta.length} Category Sheets`, s: 6 },
-      { v: gExp, s: 6 },
-      { v: gSoon, s: 6 },
-      { v: gSafe, s: 6 },
-      { v: gHist, s: 6 },
-      { v: gItems, s: 6 },
-      { v: gQty, s: 6 },
-      { v: gVal, s: 6 },
-    ]);
-
     sheets.push({
       name: overviewName,
-      xml: buildWorksheetXml(
-        overviewRows,
-        [24, 24, 12, 15, 14, 12, 13, 12, 18],
-        `A4:I${4 + categorySheetMeta.length}`
-      ),
+      xml: buildWorksheetXml(overviewRows, [24, 18, 16, 15, 16, 13, 12, 18]),
     });
 
-    // Separate Sheet Per Category
-    const catColWidths = [7, 28, 16, 14, 18, 11, 9, 15, 17, 14, 16, 22, 26];
-    for (const meta of categorySheetMeta) {
-      const catRows = [
-        [{ v: `${acct.accountName} — Category: ${meta.cat} (${meta.list.length} items) | Filter: ${stText} | Dates: ${rangeText}`, s: 1 }],
+    // Separate Sheet Per Selected Multi-Picklist Status (items organized by Product Category)
+    const statusColWidths = [7, 18, 28, 14, 18, 11, 9, 15, 17, 14, 16, 22, 26];
+    for (const meta of statusSheetMeta) {
+      const rows = [
+        [{ v: `${acct.accountName} — ${meta.label} (${meta.list.length} items) | Date Range: ${rangeText}`, s: 1 }],
         [
           { v: 'S.No', s: 2 },
-          { v: 'Item Name', s: 2 },
           { v: 'Category', s: 2 },
+          { v: 'Item Name', s: 2 },
           { v: 'Expiry Date', s: 2 },
           { v: 'Status', s: 2 },
           { v: 'Days Left', s: 2 },
@@ -1696,42 +1757,50 @@
         ],
       ];
 
-      let catQty = 0;
-      let catVal = 0;
-      meta.list.forEach(({ item, st }, idx) => {
-        const q = Number(item.qty || 1);
-        const unit = Number(item.price || 0);
-        const tot = unit * q;
-        catQty += q;
-        catVal += tot;
-        const stStyle = st.key === 'expired' ? 3 : st.key === 'soon' ? 4 : st.key === 'safe' ? 7 : 8;
-        catRows.push([
-          { v: idx + 1, s: 0 },
-          { v: item.name || '', s: 0 },
-          { v: item.category || meta.cat, s: 0 },
-          { v: item.expiryDate || '', s: 0 },
-          { v: st.label, s: stStyle },
-          { v: st.left === null || st.left === undefined ? '—' : st.left, s: 0 },
-          { v: q, s: 0 },
-          { v: unit || 0, s: 0 },
-          { v: tot || 0, s: 0 },
-          { v: item.batch || '', s: 0 },
-          { v: item.rack || '', s: 0 },
-          { v: item.code || '', s: 0 },
-          { v: item.notes || '', s: 0 },
+      let tabQty = 0;
+      let tabVal = 0;
+      if (meta.list.length === 0) {
+        rows.push([
+          { v: '', s: 0 },
+          { v: '—', s: 0 },
+          { v: `No items in "${meta.label}" for selected date range.`, s: 0 },
         ]);
-      });
+      } else {
+        meta.list.forEach(({ item, st }, idx) => {
+          const q = Number(item.qty || 1);
+          const unit = Number(item.price || 0);
+          const tot = unit * q;
+          tabQty += q;
+          tabVal += tot;
+          const stStyle = st.key === 'expired' ? 3 : st.key === 'soon' ? 4 : st.key === 'safe' ? 7 : 8;
+          rows.push([
+            { v: idx + 1, s: 0 },
+            { v: item.category || 'Other', s: 0 },
+            { v: item.name || '', s: 0 },
+            { v: item.expiryDate || '', s: 0 },
+            { v: st.label, s: stStyle },
+            { v: st.left === null || st.left === undefined ? '—' : st.left, s: 0 },
+            { v: q, s: 0 },
+            { v: unit || 0, s: 0 },
+            { v: tot || 0, s: 0 },
+            { v: item.batch || '', s: 0 },
+            { v: item.rack || '', s: 0 },
+            { v: item.code || '', s: 0 },
+            { v: item.notes || '', s: 0 },
+          ]);
+        });
+      }
 
-      catRows.push([
+      rows.push([
         { v: '', s: 6 },
-        { v: 'CATEGORY TOTAL', s: 6 },
-        { v: meta.cat, s: 6 },
+        { v: `${meta.label} Total`, s: 6 },
         { v: `${meta.list.length} items`, s: 6 },
         { v: '', s: 6 },
         { v: '', s: 6 },
-        { v: catQty, s: 6 },
         { v: '', s: 6 },
-        { v: catVal, s: 6 },
+        { v: tabQty, s: 6 },
+        { v: '', s: 6 },
+        { v: tabVal, s: 6 },
         { v: '', s: 6 },
         { v: '', s: 6 },
         { v: '', s: 6 },
@@ -1740,7 +1809,11 @@
 
       sheets.push({
         name: meta.sheetName,
-        xml: buildWorksheetXml(catRows, catColWidths, `A2:M${2 + meta.list.length}`),
+        xml: buildWorksheetXml(
+          rows,
+          statusColWidths,
+          meta.list.length > 0 ? `A2:M${2 + meta.list.length}` : 'A2:M2'
+        ),
       });
     }
 
@@ -1842,13 +1915,13 @@
     const acct = getActiveAccount();
     if (!acct) return null;
     const { statuses, dateFrom, dateTo } = readExportModalFilterState();
-    const entries = getExportEntriesForAccount(acct, statuses, dateFrom, dateTo);
-    if (entries.length === 0) {
-      showToast('No items match the selected filter.');
+    if (statuses.length === 0) {
+      showToast('Select at least one status from the picklist.');
       return null;
     }
+    const entries = getExportEntriesForAccount(acct, statuses, dateFrom, dateTo);
     const filterMeta = formatFilterBadgeText(statuses, dateFrom, dateTo);
-    const { bytes, sheetCount } = buildMultiSheetXlsx(acct, entries, filterMeta);
+    const { bytes, sheetCount } = buildMultiSheetXlsx(acct, entries, filterMeta, statuses);
     const filename = `shelfguard-${acct.type}-report-${formatDateInput(todayLocal())}.xlsx`;
     const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     return { acct, entries, bytes, sheetCount, filename, mime };
