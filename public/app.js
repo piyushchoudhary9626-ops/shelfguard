@@ -53,6 +53,8 @@
   let cameraStream = null;
   let scanFrameId = null;
   let html5Scanner = null;
+  let pendingImportedItems = [];
+  let selectedAppRating = 5;
 
   const $ = (id) => document.getElementById(id);
 
@@ -2395,6 +2397,405 @@
     }, 4500);
   }
 
+  // ---------- Navigation Drawer, Bulk Import, Rate & Share App ----------
+  function openDrawer() {
+    const acct = getActiveAccount();
+    if (acct) {
+      $('drawerAvatar').textContent = acct.type === 'shop' ? '🏪' : '🏠';
+      $('drawerAccountName').textContent = acct.accountName;
+      $('drawerAccountMeta').textContent = `${acct.type === 'shop' ? 'Shop' : 'Home'} • ${formatDisplayWhatsapp(acct.whatsappNumber)}`;
+    }
+    $('drawerBackdrop').classList.remove('hidden');
+    $('appDrawer').classList.remove('hidden');
+  }
+
+  function closeDrawer() {
+    $('drawerBackdrop').classList.add('hidden');
+    $('appDrawer').classList.add('hidden');
+  }
+
+  function setSelectedStars(stars) {
+    selectedAppRating = Math.max(1, Math.min(5, Number(stars || 5)));
+    document.querySelectorAll('#ratingStarsGroup .star-btn').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.star) <= selectedAppRating);
+    });
+  }
+
+  function openRateAppModal() {
+    const saved = Number(localStorage.getItem('sg_user_rating') || 5);
+    setSelectedStars(saved);
+    $('rateFeedbackInput').value = localStorage.getItem('sg_user_feedback') || '';
+    openModal('rateAppModal');
+  }
+
+  async function shareAppWithFriends() {
+    const appUrl = new URL('./', window.location.href).toString();
+    const shareText = `Try ShelfGuard — Smart Expiry Reminder & Barcode Scanner for Home & Shop! Track expiry dates, get WhatsApp & browser reminders, and export Excel reports:\n${appUrl}`;
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'ShelfGuard — Smart Expiry Reminder',
+          text: 'Never let groceries, medicines, or store stock expire silently.',
+          url: appUrl,
+        });
+        showToast('Thanks for sharing ShelfGuard!');
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(appUrl);
+      showToast('App link copied! Opening WhatsApp to share...');
+    } catch {
+      // ignore clipboard block
+    }
+    window.open(buildWhatsAppUrl(shareText), '_blank', 'noopener');
+  }
+
+  function downloadImportTemplateCsv() {
+    const sample = [
+      'Item Name,Category,Expiry Date,Qty,Unit Price,Batch,Rack,Barcode,Notes',
+      'Fresh Milk 1L,Dairy,2026-12-20,2,54,D-101,Fridge Top,8901262010023,Daily stock',
+      'Paracetamol 650mg,Medicines,2027-06-15,5,34,M-42,Counter A,,Fever strip',
+    ].join('\n');
+    downloadFile('shelfguard-import-template.csv', '\uFEFF' + sample, 'text/csv;charset=utf-8');
+  }
+
+  function parseCsvRows(text) {
+    const clean = String(text || '').replace(/^\uFEFF/, '');
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      if (inQuotes) {
+        if (ch === '"' && clean[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          cell += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(cell.trim());
+        cell = '';
+      } else if (ch === '\r') {
+        // ignore CR
+      } else if (ch === '\n') {
+        row.push(cell.trim());
+        if (row.some((v) => v !== '')) rows.push(row);
+        row = [];
+        cell = '';
+      } else {
+        cell += ch;
+      }
+    }
+    row.push(cell.trim());
+    if (row.some((v) => v !== '')) rows.push(row);
+    return rows;
+  }
+
+  async function unzipXlsxFilesForImport(arrayBuffer) {
+    const u8 = new Uint8Array(arrayBuffer);
+    const dv = new DataView(arrayBuffer);
+    const dec = new TextDecoder('utf-8');
+
+    let eocdOffset = -1;
+    for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset === -1) throw new Error('Invalid .xlsx file');
+
+    const totalEntries = dv.getUint16(eocdOffset + 10, true);
+    let ptr = dv.getUint32(eocdOffset + 16, true);
+    const files = new Map();
+
+    for (let i = 0; i < totalEntries; i++) {
+      if (dv.getUint32(ptr, true) !== 0x02014b50) break;
+      const method = dv.getUint16(ptr + 10, true);
+      const compSize = dv.getUint32(ptr + 20, true);
+      const nameLen = dv.getUint16(ptr + 28, true);
+      const extraLen = dv.getUint16(ptr + 30, true);
+      const commentLen = dv.getUint16(ptr + 32, true);
+      const localOffset = dv.getUint32(ptr + 42, true);
+      const name = dec.decode(u8.subarray(ptr + 46, ptr + 46 + nameLen));
+
+      const lNameLen = dv.getUint16(localOffset + 26, true);
+      const lExtraLen = dv.getUint16(localOffset + 28, true);
+      const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+      const compressed = u8.subarray(dataStart, dataStart + compSize);
+
+      let rawBytes;
+      if (method === 0) {
+        rawBytes = compressed;
+      } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+        const ds = new DecompressionStream('deflate-raw');
+        const stream = new Blob([compressed]).stream().pipeThrough(ds);
+        rawBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+      } else {
+        throw new Error(`Unsupported ZIP compression method ${method}`);
+      }
+      files.set(name, dec.decode(rawBytes));
+      ptr += 46 + nameLen + extraLen + commentLen;
+    }
+    return files;
+  }
+
+  function colLettersToZeroIndex(ref) {
+    const m = String(ref || '').match(/^([A-Z]+)/i);
+    if (!m) return 0;
+    const letters = m[1].toUpperCase();
+    let n = 0;
+    for (let i = 0; i < letters.length; i++) n = n * 26 + (letters.charCodeAt(i) - 64);
+    return Math.max(0, n - 1);
+  }
+
+  function extractXlsxTables(files) {
+    const ssXml = files.get('xl/sharedStrings.xml');
+    const shared = [];
+    if (ssXml) {
+      const ssDoc = new DOMParser().parseFromString(ssXml, 'application/xml');
+      for (const si of Array.from(ssDoc.getElementsByTagName('si'))) {
+        const parts = Array.from(si.getElementsByTagName('t')).map((t) => t.textContent || '');
+        shared.push(parts.join(''));
+      }
+    }
+
+    const wbDoc = new DOMParser().parseFromString(files.get('xl/workbook.xml') || '', 'application/xml');
+    const relDoc = new DOMParser().parseFromString(files.get('xl/_rels/workbook.xml.rels') || '', 'application/xml');
+    const relMap = new Map();
+    for (const rel of Array.from(relDoc.getElementsByTagName('Relationship'))) {
+      const target = String(rel.getAttribute('Target') || '').replace(/^\/+/, '');
+      relMap.set(rel.getAttribute('Id'), target.startsWith('xl/') ? target : `xl/${target}`);
+    }
+
+    const sheetNodes = Array.from(wbDoc.getElementsByTagName('sheet'));
+    const tables = [];
+    for (const sh of sheetNodes) {
+      const sheetName = String(sh.getAttribute('name') || '').trim();
+      if (sheetName.toLowerCase() === 'overview' && sheetNodes.length > 1) continue;
+      const rId = sh.getAttribute('r:id') || sh.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+      const path = relMap.get(rId);
+      if (!path || !files.has(path)) continue;
+
+      const doc = new DOMParser().parseFromString(files.get(path), 'application/xml');
+      const tableRows = [];
+      for (const rEl of Array.from(doc.getElementsByTagName('row'))) {
+        const arr = [];
+        for (const cEl of Array.from(rEl.getElementsByTagName('c'))) {
+          const idx = colLettersToZeroIndex(cEl.getAttribute('r'));
+          const t = cEl.getAttribute('t') || '';
+          let val = '';
+          if (t === 's') {
+            const vNode = cEl.getElementsByTagName('v')[0];
+            val = vNode ? shared[Number(vNode.textContent)] ?? '' : '';
+          } else if (t === 'inlineStr') {
+            const tNode = cEl.getElementsByTagName('t')[0];
+            val = tNode ? tNode.textContent || '' : '';
+          } else {
+            const vNode = cEl.getElementsByTagName('v')[0];
+            val = vNode ? vNode.textContent || '' : '';
+          }
+          arr[idx] = String(val).trim();
+        }
+        if (arr.some((v) => v && v !== '')) tableRows.push(arr.map((v) => v || ''));
+      }
+      if (tableRows.length > 0) tables.push(tableRows);
+    }
+    return tables;
+  }
+
+  function normalizeImportedDate(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+
+    const dmy = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
+    if (dmy) {
+      return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    }
+    const ymdSlash = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+    if (ymdSlash) {
+      return `${ymdSlash[1]}-${ymdSlash[2].padStart(2, '0')}-${ymdSlash[3].padStart(2, '0')}`;
+    }
+    if (/^\d+(\.\d+)?$/.test(s)) {
+      const num = Number(s);
+      if (num >= 30000 && num <= 90000) {
+        const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(num) * 86400000);
+        return formatDateInput(dt);
+      }
+    }
+    return '';
+  }
+
+  function normalizeImportedCategory(raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    if (!v) return 'Groceries';
+    if (v.includes('dairy') || v.includes('milk')) return 'Dairy';
+    if (v.includes('med')) return 'Medicines';
+    if (v.includes('bak') || v.includes('snack') || v.includes('bread')) return 'Bakery';
+    if (v.includes('fruit') || v.includes('veg')) return 'Fruits & Veg';
+    if (v.includes('cosmet') || v.includes('care')) return 'Cosmetics';
+    if (v.includes('bever') || v.includes('drink')) return 'Beverages';
+    if (v.includes('other')) return 'Other';
+    return 'Groceries';
+  }
+
+  function parseImportedTableRows(rows, defaultRemindDays) {
+    if (!rows || rows.length === 0) return { items: [], skipped: 0 };
+
+    let headerIdx = -1;
+    let colMap = {};
+    for (let i = 0; i < Math.min(5, rows.length); i++) {
+      const normalized = rows[i].map((c) => String(c || '').toLowerCase().trim());
+      const nameIdx = normalized.findIndex((c) => c === 'name' || c === 'item name' || c === 'product' || c === 'product name');
+      const expIdx = normalized.findIndex((c) => c.includes('expiry') || c === 'exp date' || c === 'exp');
+      if (nameIdx !== -1 && expIdx !== -1) {
+        headerIdx = i;
+        colMap = {
+          name: nameIdx,
+          expiry: expIdx,
+          category: normalized.findIndex((c) => c === 'category' || c === 'cat'),
+          qty: normalized.findIndex((c) => c === 'qty' || c === 'quantity' || c === 'units'),
+          price: normalized.findIndex((c) => c.includes('unit price') || c === 'price' || c.includes('mrp')),
+          batch: normalized.findIndex((c) => c.includes('batch')),
+          rack: normalized.findIndex((c) => c.includes('rack') || c.includes('shelf')),
+          code: normalized.findIndex((c) => c.includes('barcode') || c === 'code' || c === 'qr'),
+          notes: normalized.findIndex((c) => c.includes('note')),
+        };
+        break;
+      }
+    }
+
+    if (headerIdx === -1) return { items: [], skipped: rows.length };
+
+    const items = [];
+    let skipped = 0;
+    const now = Date.now();
+    for (let r = headerIdx + 1; r < rows.length; r++) {
+      const row = rows[r];
+      const name = String(row[colMap.name] || '').trim();
+      const upperName = name.toUpperCase();
+      if (!name || upperName.includes('TOTAL')) {
+        continue;
+      }
+      const expiryDate = normalizeImportedDate(row[colMap.expiry]);
+      if (!expiryDate) {
+        skipped++;
+        continue;
+      }
+      const qtyRaw = colMap.qty !== -1 ? Number(row[colMap.qty]) : 1;
+      const priceRaw = colMap.price !== -1 && row[colMap.price] !== '' ? Number(row[colMap.price]) : '';
+      items.push({
+        id: crypto.randomUUID ? crypto.randomUUID() : `imp_${now}_${r}`,
+        createdAt: now - r,
+        code: colMap.code !== -1 ? String(row[colMap.code] || '').trim() : '',
+        name,
+        category: normalizeImportedCategory(colMap.category !== -1 ? row[colMap.category] : ''),
+        expiryDate,
+        qty: Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.round(qtyRaw) : 1,
+        price: Number.isFinite(priceRaw) && priceRaw >= 0 ? priceRaw : '',
+        remindDays: Number(defaultRemindDays || 3),
+        batch: colMap.batch !== -1 ? String(row[colMap.batch] || '').trim() : '',
+        rack: colMap.rack !== -1 ? String(row[colMap.rack] || '').trim() : '',
+        notes: colMap.notes !== -1 ? String(row[colMap.notes] || '').trim() : '',
+      });
+    }
+    return { items, skipped };
+  }
+
+  function openImportModal() {
+    pendingImportedItems = [];
+    $('importItemsFile').value = '';
+    $('importPreviewBox').classList.add('hidden');
+    $('importPreviewList').innerHTML = '';
+    $('importItemsError').classList.add('hidden');
+    $('btnConfirmImportItems').disabled = true;
+    $('btnConfirmImportItems').textContent = '📥 Import Items';
+    openModal('importItemsModal');
+  }
+
+  async function handleImportFileSelect(file) {
+    const errEl = $('importItemsError');
+    const box = $('importPreviewBox');
+    const listEl = $('importPreviewList');
+    const confirmBtn = $('btnConfirmImportItems');
+    errEl.classList.add('hidden');
+    box.classList.add('hidden');
+    listEl.innerHTML = '';
+    pendingImportedItems = [];
+    confirmBtn.disabled = true;
+    if (!file) return;
+
+    const acct = getActiveAccount();
+    const defaultRemind = Number(acct?.defaultReminderDays || (isShopAccount() ? 15 : 3));
+
+    try {
+      const lowerName = String(file.name || '').toLowerCase();
+      let allItems = [];
+      let totalSkipped = 0;
+
+      if (lowerName.endsWith('.xlsx')) {
+        const files = await unzipXlsxFilesForImport(await file.arrayBuffer());
+        const tables = extractXlsxTables(files);
+        for (const rows of tables) {
+          const parsed = parseImportedTableRows(rows, defaultRemind);
+          allItems = allItems.concat(parsed.items);
+          totalSkipped += parsed.skipped;
+        }
+      } else {
+        const text = await file.text();
+        const rows = parseCsvRows(text);
+        const parsed = parseImportedTableRows(rows, defaultRemind);
+        allItems = parsed.items;
+        totalSkipped = parsed.skipped;
+      }
+
+      if (allItems.length === 0) {
+        errEl.textContent =
+          'No valid rows found. Make sure your file has "Item Name" and "Expiry Date" (YYYY-MM-DD or DD-MM-YYYY) headers — download our Sample CSV Template to check format.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      pendingImportedItems = allItems;
+      $('importPreviewSummary').textContent = `${allItems.length} valid item(s) ready to import${
+        totalSkipped > 0 ? ` (${totalSkipped} skipped without valid expiry date)` : ''
+      }`;
+      allItems.slice(0, 6).forEach((it) => {
+        const row = document.createElement('div');
+        row.className = 'import-preview-row';
+        row.innerHTML = `<span><strong>${escapeHtml(it.name)}</strong> (${escapeHtml(it.category)})</span><span>Exp: ${escapeHtml(it.expiryDate)} • Qty ${it.qty}</span>`;
+        listEl.appendChild(row);
+      });
+      if (allItems.length > 6) {
+        const more = document.createElement('small');
+        more.className = 'muted-note';
+        more.style.margin = '4px 0 0';
+        more.textContent = `...and ${allItems.length - 6} more item(s).`;
+        listEl.appendChild(more);
+      }
+
+      box.classList.remove('hidden');
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = `📥 Import ${allItems.length} Item(s)`;
+    } catch (err) {
+      errEl.textContent = `Could not read file: ${err?.message || err}`;
+      errEl.classList.remove('hidden');
+    }
+  }
+
   // ---------- Export / Import ----------
   function downloadFile(filename, content, type) {
     const blob = new Blob([content], { type });
@@ -3047,6 +3448,83 @@
     });
 
     $('btnExportCsv').addEventListener('click', exportCsv);
+
+    $('btnOpenDrawer').addEventListener('click', openDrawer);
+    $('btnCloseDrawer').addEventListener('click', closeDrawer);
+    $('drawerBackdrop').addEventListener('click', closeDrawer);
+
+    document.querySelectorAll('[data-drawer-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const action = btn.dataset.drawerAction;
+        closeDrawer();
+        if (action === 'items') {
+          activeFilter = 'all';
+          activeCategoryFilter = 'all';
+          currentPage = 1;
+          render();
+        } else if (action === 'import') {
+          openImportModal();
+        } else if (action === 'export') {
+          openExportModal('all');
+        } else if (action === 'sticker') {
+          renderStickerGraphic();
+          openModal('stickerModal');
+        } else if (action === 'alerts') {
+          openAlertsCenter();
+        } else if (action === 'switch') {
+          openAccountSwitcherModal();
+        } else if (action === 'settings') {
+          $('btnSettings').click();
+        } else if (action === 'rate') {
+          openRateAppModal();
+        } else if (action === 'share-app') {
+          shareAppWithFriends();
+        } else if (action === 'help') {
+          openModal('helpModal');
+        }
+      });
+    });
+
+    $('btnDrawerLogout').addEventListener('click', () => {
+      closeDrawer();
+      $('btnLogout').click();
+    });
+
+    $('btnSettingsImport').addEventListener('click', () => {
+      closeModal('settingsModal');
+      openImportModal();
+    });
+
+    $('btnDownloadImportTemplate').addEventListener('click', downloadImportTemplateCsv);
+    $('importItemsFile').addEventListener('change', (e) => {
+      const f = e.target.files[0];
+      handleImportFileSelect(f);
+    });
+    $('btnConfirmImportItems').addEventListener('click', async () => {
+      const acct = getActiveAccount();
+      if (!acct || pendingImportedItems.length === 0) return;
+      acct.items = [...pendingImportedItems, ...acct.items];
+      const importedCount = pendingImportedItems.length;
+      pendingImportedItems = [];
+      await saveStore();
+      closeModal('importItemsModal');
+      activeFilter = 'all';
+      activeCategoryFilter = 'all';
+      currentPage = 1;
+      render();
+      runAutoExpiryEngine();
+      showToast(`Imported ${importedCount} item(s) into ${acct.accountName}!`);
+    });
+
+    document.querySelectorAll('#ratingStarsGroup .star-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setSelectedStars(Number(btn.dataset.star)));
+    });
+    $('btnSubmitAppRating').addEventListener('click', () => {
+      localStorage.setItem('sg_user_rating', String(selectedAppRating));
+      localStorage.setItem('sg_user_feedback', $('rateFeedbackInput').value.trim());
+      closeModal('rateAppModal');
+      showToast(`Thank you for rating ShelfGuard ${selectedAppRating}/5 stars!`);
+    });
 
     $('btnDeleteAccount').addEventListener('click', () => {
       const acct = getActiveAccount();
