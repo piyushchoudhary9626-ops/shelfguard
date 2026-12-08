@@ -2127,10 +2127,12 @@
         if (up.ok && up.publicUrl) {
           const stSet = new Set(payload.statuses || []);
           const sheetList = ['Overview', ...EXPORT_STATUS_TABS.filter((t) => stSet.has(t.key)).map((t) => t.label)].join(', ');
-          const msg = `*ShelfGuard Excel Report — ${payload.acct.accountName}*\nItems: ${payload.entries.length}\nSheets: ${sheetList}\n\nDownload Excel (.xlsx):\n${up.publicUrl}`;
+          const viewerUrl = new URL('./report.html', window.location.href);
+          viewerUrl.searchParams.set('f', up.filename);
+          const msg = `*ShelfGuard Excel Report — ${payload.acct.accountName}*\nItems: ${payload.entries.length}\nSheets: ${sheetList}\n\nOpen Excel Sheets:\n${viewerUrl.toString()}`;
           closeModal('shareListModal');
           window.open(buildWhatsAppUrl(msg), '_blank', 'noopener');
-          showToast('Clickable Excel (.xlsx) link opened in WhatsApp — pick your contact!');
+          showToast('Excel viewer link opened in WhatsApp — pick your contact!');
           return;
         }
       } finally {

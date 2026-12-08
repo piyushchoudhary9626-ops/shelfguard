@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShelfGuard — Excel Report Viewer</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-2: #f8fafc;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --primary: #0d9488;
+      --primary-hover: #0f766e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .viewer-header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .viewer-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .viewer-brand img {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+    }
+    .viewer-title {
+      margin: 0;
+      font-size: 1.02rem;
+      font-weight: 800;
+    }
+    .viewer-sub {
+      font-size: 0.76rem;
+      color: var(--muted);
+      display: block;
+    }
+    .viewer-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .vbtn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 13px;
+      border-radius: 10px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .vbtn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .vbtn-primary:hover { background: var(--primary-hover); }
+    .tabs-bar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+    }
+    .sheet-tab {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .sheet-tab.active {
+      background: var(--text);
+      border-color: var(--text);
+      color: #fff;
+    }
+    .viewer-main {
+      max-width: 1200px;
+      margin: 14px auto;
+      padding: 0 12px 36px;
+    }
+    .state-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 18px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .sheet-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+    }
+    .sheet-banner {
+      background: #0f172a;
+      color: #fff;
+      padding: 12px 16px;
+      font-weight: 700;
+      font-size: 0.9rem;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+    }
+    th, td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      border-right: 1px solid #f1f5f9;
+      text-align: left;
+      white-space: nowrap;
+    }
+    tr.row-header th {
+      background: #0d9488;
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.8rem;
+    }
+    tr.row-section td {
+      background: #f8fafc;
+      color: #334155;
+      font-weight: 800;
+      padding-top: 12px;
+    }
+    tr.row-total td {
+      background: #f1f5f9;
+      font-weight: 800;
+      color: var(--text);
+      border-top: 2px solid #cbd5e1;
+    }
+    .cell-num { text-align: right; font-variant-numeric: tabular-nums; }
+    .st-badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 0.76rem;
+    }
+    .st-expired { background: #fee2e2; color: #991b1b; }
+    .st-soon { background: #fef3c7; color: #92400e; }
+    .st-safe { background: #dcfce7; color: #166534; }
+    .st-hist { background: #e2e8f0; color: #334155; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="viewer-header">
+    <div class="viewer-brand">
+      <img src="./icon.svg" alt="ShelfGuard" />
+      <div>
+        <h1 class="viewer-title" id="reportTitle">ShelfGuard Excel Report</h1>
+        <span class="viewer-sub" id="reportSubtitle">Loading workbook...</span>
+      </div>
+    </div>
+    <div class="viewer-actions">
+      <a class="vbtn vbtn-primary hidden" id="btnDownloadXlsx" download>⬇️ Download .xlsx</a>
+      <a class="vbtn hidden" id="btnOpenOfficeOnline" target="_blank" rel="noopener">📊 Excel Online</a>
+      <a class="vbtn" href="./">🏠 Open App</a>
+    </div>
+  </header>
+
+  <nav class="tabs-bar hidden" id="sheetTabsBar" aria-label="Worksheet tabs"></nav>
+
+  <main class="viewer-main">
+    <div class="state-card" id="statusCard">Opening Excel sheets...</div>
+    <div class="sheet-card hidden" id="sheetCard">
+      <div class="sheet-banner hidden" id="sheetBanner"></div>
+      <div class="table-wrap">
+        <table id="sheetTable"></table>
+      </div>
+    </div>
+  </main>
+
+  <script src="./config.js"></script>
+  <script>
+    (() => {
+      'use strict';
+
+      function colLettersToIndex(ref) {
+        const m = String(ref || '').match(/^([A-Z]+)/i);
+        if (!m) return 0;
+        const letters = m[1].toUpperCase();
+        let n = 0;
+        for (let i = 0; i < letters.length; i++) {
+          n = n * 26 + (letters.charCodeAt(i) - 64);
+        }
+        return Math.max(0, n - 1);
+      }
+
+      async function unzipXlsx(arrayBuffer) {
+        const u8 = new Uint8Array(arrayBuffer);
+        const dv = new DataView(arrayBuffer);
+        const dec = new TextDecoder('utf-8');
+
+        let eocdOffset = -1;
+        for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+          if (dv.getUint32(i, true) === 0x06054b50) {
+            eocdOffset = i;
+            break;
+          }
+        }
+        if (eocdOffset === -1) throw new Error('Invalid XLSX archive');
+
+        const totalEntries = dv.getUint16(eocdOffset + 10, true);
+        let ptr = dv.getUint32(eocdOffset + 16, true);
+        const files = new Map();
+
+        for (let i = 0; i < totalEntries; i++) {
+          if (dv.getUint32(ptr, true) !== 0x02014b50) break;
+          const method = dv.getUint16(ptr + 10, true);
+          const compSize = dv.getUint32(ptr + 20, true);
+          const nameLen = dv.getUint16(ptr + 28, true);
+          const extraLen = dv.getUint16(ptr + 30, true);
+          const commentLen = dv.getUint16(ptr + 32, true);
+          const localOffset = dv.getUint32(ptr + 42, true);
+          const name = dec.decode(u8.subarray(ptr + 46, ptr + 46 + nameLen));
+
+          const lNameLen = dv.getUint16(localOffset + 26, true);
+          const lExtraLen = dv.getUint16(localOffset + 28, true);
+          const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+          const compressed = u8.subarray(dataStart, dataStart + compSize);
+
+          let rawBytes;
+          if (method === 0) {
+            rawBytes = compressed;
+          } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+            const ds = new DecompressionStream('deflate-raw');
+            const stream = new Blob([compressed]).stream().pipeThrough(ds);
+            rawBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+          } else {
+            throw new Error(`Unsupported ZIP method ${method}`);
+          }
+          files.set(name, dec.decode(rawBytes));
+          ptr += 46 + nameLen + extraLen + commentLen;
+        }
+        return files;
+      }
+
+      function parseSheetRows(xmlText) {
+        const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+        const rowEls = Array.from(doc.getElementsByTagName('row'));
+        const rows = [];
+        let maxCols = 0;
+
+        for (const rEl of rowEls) {
+          const cells = [];
+          const cEls = Array.from(rEl.getElementsByTagName('c'));
+          for (const cEl of cEls) {
+            const ref = cEl.getAttribute('r') || '';
+            const idx = colLettersToIndex(ref);
+            const t = cEl.getAttribute('t') || '';
+            const s = Number(cEl.getAttribute('s') || 0);
+            let value = '';
+            if (t === 'inlineStr') {
+              const tNode = cEl.getElementsByTagName('t')[0];
+              value = tNode ? tNode.textContent || '' : '';
+            } else {
+              const vNode = cEl.getElementsByTagName('v')[0];
+              value = vNode ? vNode.textContent || '' : '';
+            }
+            cells[idx] = { value, style: s, isNum: t === 'n' || (value !== '' && t === '' && !Number.isNaN(Number(value))) };
+            if (idx + 1 > maxCols) maxCols = idx + 1;
+          }
+          rows.push(cells);
+        }
+        return { rows, maxCols };
+      }
+
+      function parseWorkbook(files) {
+        const wbDoc = new DOMParser().parseFromString(files.get('xl/workbook.xml') || '', 'application/xml');
+        const relDoc = new DOMParser().parseFromString(files.get('xl/_rels/workbook.xml.rels') || '', 'application/xml');
+
+        const relMap = new Map();
+        for (const rel of Array.from(relDoc.getElementsByTagName('Relationship'))) {
+          const id = rel.getAttribute('Id');
+          const target = String(rel.getAttribute('Target') || '').replace(/^\/+/, '');
+          relMap.set(id, target.startsWith('xl/') ? target : `xl/${target}`);
+        }
+
+        const sheets = [];
+        for (const sh of Array.from(wbDoc.getElementsByTagName('sheet'))) {
+          const name = sh.getAttribute('name') || 'Sheet';
+          const rId = sh.getAttribute('r:id') || sh.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+          const path = relMap.get(rId);
+          if (path && files.has(path)) {
+            sheets.push({ name, ...parseSheetRows(files.get(path)) });
+          }
+        }
+        return sheets;
+      }
+
+      function renderSheet(sheet) {
+        const banner = document.getElementById('sheetBanner');
+        const table = document.getElementById('sheetTable');
+        table.innerHTML = '';
+
+        let startIdx = 0;
+        const firstCell = sheet.rows[0]?.[0];
+        if (firstCell && firstCell.style === 1) {
+          banner.textContent = firstCell.value;
+          banner.classList.remove('hidden');
+          startIdx = 1;
+        } else {
+          banner.classList.add('hidden');
+        }
+
+        for (let r = startIdx; r < sheet.rows.length; r++) {
+          const cells = sheet.rows[r] || [];
+          const hasAny = cells.some((c) => c && c.value !== '');
+          if (!hasAny) continue;
+
+          const tr = document.createElement('tr');
+          const isHeaderRow = cells.some((c) => c && c.style === 2);
+          const isTotalRow = cells.some((c) => c && c.style === 6);
+          const isSectionRow = !isHeaderRow && !isTotalRow && cells.filter(Boolean).length === 1 && cells[0]?.style === 5;
+
+          if (isHeaderRow) tr.className = 'row-header';
+          else if (isTotalRow) tr.className = 'row-total';
+          else if (isSectionRow) tr.className = 'row-section';
+
+          const colCount = isSectionRow ? 1 : Math.max(1, sheet.maxCols);
+          for (let c = 0; c < colCount; c++) {
+            const cell = cells[c];
+            const el = document.createElement(isHeaderRow ? 'th' : 'td');
+            if (isSectionRow && sheet.maxCols > 1) {
+              el.colSpan = sheet.maxCols;
+            }
+            if (!cell || cell.value === '') {
+              el.textContent = '';
+            } else if (!isHeaderRow && !isTotalRow && (cell.style === 3 || cell.style === 4 || cell.style === 7 || cell.style === 8)) {
+              const span = document.createElement('span');
+              span.className = `st-badge ${
+                cell.style === 3 ? 'st-expired' : cell.style === 4 ? 'st-soon' : cell.style === 7 ? 'st-safe' : 'st-hist'
+              }`;
+              span.textContent = cell.value;
+              el.appendChild(span);
+            } else {
+              if (cell.isNum && !isHeaderRow) el.className = 'cell-num';
+              el.textContent = cell.value;
+            }
+            tr.appendChild(el);
+          }
+          table.appendChild(tr);
+        }
+      }
+
+      async function init() {
+        const params = new URLSearchParams(window.location.search);
+        const fileParam = params.get('f') || '';
+        const statusCard = document.getElementById('statusCard');
+        const cfg = window.SHELFGUARD_CONFIG || {};
+        const supaUrl = String(cfg.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+
+        if (!fileParam || !/^[a-zA-Z0-9._-]+$/.test(fileParam) || !supaUrl) {
+          statusCard.textContent = 'Invalid or missing report link. Generate a fresh link from ShelfGuard.';
+          return;
+        }
+
+        const xlsxUrl = `${supaUrl}/storage/v1/object/public/shelfguard-reports/${encodeURIComponent(fileParam)}`;
+        const dlBtn = document.getElementById('btnDownloadXlsx');
+        dlBtn.href = xlsxUrl;
+        dlBtn.download = fileParam;
+        dlBtn.classList.remove('hidden');
+
+        const officeBtn = document.getElementById('btnOpenOfficeOnline');
+        officeBtn.href = `https://view.officeapps.live.com/op/view.aspx?src=${encodeURIComponent(xlsxUrl)}`;
+        officeBtn.classList.remove('hidden');
+
+        try {
+          const res = await fetch(xlsxUrl);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const buf = await res.arrayBuffer();
+          const files = await unzipXlsx(buf);
+          const sheets = parseWorkbook(files);
+          if (sheets.length === 0) throw new Error('No worksheets found');
+
+          document.getElementById('reportSubtitle').textContent = `${sheets.length} sheets • Ready to view or download`;
+          const tabsBar = document.getElementById('sheetTabsBar');
+          tabsBar.innerHTML = '';
+
+          sheets.forEach((sh, idx) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `sheet-tab${idx === 0 ? ' active' : ''}`;
+            btn.textContent = sh.name;
+            btn.addEventListener('click', () => {
+              tabsBar.querySelectorAll('.sheet-tab').forEach((b) => b.classList.remove('active'));
+              btn.classList.add('active');
+              renderSheet(sh);
+            });
+            tabsBar.appendChild(btn);
+          });
+
+          tabsBar.classList.remove('hidden');
+          statusCard.classList.add('hidden');
+          document.getElementById('sheetCard').classList.remove('hidden');
+          renderSheet(sheets[0]);
+        } catch (err) {
+          statusCard.textContent = `Could not preview sheets in browser (${err.message}). Click "Download .xlsx" above to open in Excel.`;
+        }
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
