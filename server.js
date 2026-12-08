@@ -2,6 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -15,6 +16,11 @@ const WHATSAPP_TEMPLATE_LANG = process.env.WHATSAPP_TEMPLATE_LANG || 'en_US';
 const ALERT_WEBHOOK_URL = process.env.ALERT_WEBHOOK_URL || '';
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || '';
+const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || '';
+const RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || '';
+const PRO_MONTHLY_INR = Number(process.env.PRO_MONTHLY_INR || 99);
+const PRO_YEARLY_INR = Number(process.env.PRO_YEARLY_INR || 799);
 const TZ_OFFSET_MINUTES = Number(process.env.TZ_OFFSET_MINUTES ?? 330);
 
 const MIME_TYPES = {
@@ -398,22 +404,55 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
-function readBody(req) {
+function readRawBody(req) {
   return new Promise((resolve, reject) => {
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
       if (body.length > 1e6) reject(new Error('Payload too large'));
     });
-    req.on('end', () => {
-      try {
-        resolve(body ? JSON.parse(body) : {});
-      } catch (err) {
-        reject(err);
-      }
-    });
+    req.on('end', () => resolve(body));
     req.on('error', reject);
   });
+}
+
+async function readBody(req) {
+  const raw = await readRawBody(req);
+  return raw ? JSON.parse(raw) : {};
+}
+
+function timingSafeHexEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function activateProAccount(accountId, plan = 'monthly', paymentId = '') {
+  const cleanId = String(accountId || '').trim();
+  const cleanPlan = plan === 'yearly' ? 'yearly' : 'monthly';
+  if (!cleanId) return { ok: false, error: 'Missing accountId' };
+
+  if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      await supabaseFetch(`sg_accounts?id=eq.${encodeURIComponent(cleanId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_pro: true, pro_plan: cleanPlan }),
+      });
+    } catch (err) {
+      console.error('Supabase Pro activation error:', err.message);
+    }
+  }
+
+  const store = readStore();
+  const match = store.users.find((u) => u.id === cleanId);
+  if (match) {
+    match.isPro = true;
+    match.proPlan = cleanPlan;
+    match.proPaymentId = String(paymentId || '');
+    writeStore(store);
+  }
+  return { ok: true, isPro: true, plan: cleanPlan, paymentId: String(paymentId || '') };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -435,6 +474,7 @@ const server = http.createServer(async (req, res) => {
       service: 'ShelfGuard',
       supabaseConfigured: Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY),
       whatsappCloudConfigured: Boolean(WHATSAPP_TOKEN && WHATSAPP_PHONE_NUMBER_ID),
+      razorpayConfigured: Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET),
       webhookConfigured: Boolean(ALERT_WEBHOOK_URL),
       time: new Date().toISOString(),
     });
@@ -477,6 +517,100 @@ const server = http.createServer(async (req, res) => {
       [body.accountName || 'ShelfGuard', 'Test Expiry Alert Connected']
     );
     return sendJson(res, result.sent ? 200 : 400, { ok: result.sent, ...result });
+  }
+
+  if (pathname === '/api/payments/create-order' && req.method === 'POST') {
+    if (!RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET) {
+      return sendJson(res, 400, { ok: false, error: 'Razorpay credentials not configured on server' });
+    }
+    const body = await readBody(req).catch(() => ({}));
+    const accountId = String(body.accountId || '').trim();
+    const plan = body.plan === 'yearly' ? 'yearly' : 'monthly';
+    if (!accountId) return sendJson(res, 400, { ok: false, error: 'accountId is required' });
+
+    const amountPaise = Math.round((plan === 'yearly' ? PRO_YEARLY_INR : PRO_MONTHLY_INR) * 100);
+    const auth = Buffer.from(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`).toString('base64');
+    try {
+      const rpRes = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: amountPaise,
+          currency: 'INR',
+          receipt: `sg_${Date.now()}`,
+          notes: { accountId, plan },
+        }),
+      });
+      const order = await rpRes.json().catch(() => ({}));
+      if (!rpRes.ok || !order.id) {
+        return sendJson(res, 400, { ok: false, error: order?.error?.description || 'Failed to create Razorpay order' });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        keyId: RAZORPAY_KEY_ID,
+        orderId: order.id,
+        amount: order.amount,
+        currency: order.currency || 'INR',
+        plan,
+      });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: err.message });
+    }
+  }
+
+  if (pathname === '/api/payments/verify' && req.method === 'POST') {
+    if (!RAZORPAY_KEY_SECRET) {
+      return sendJson(res, 400, { ok: false, error: 'Razorpay secret not configured on server' });
+    }
+    const body = await readBody(req).catch(() => ({}));
+    const orderId = String(body.razorpay_order_id || '').trim();
+    const paymentId = String(body.razorpay_payment_id || '').trim();
+    const sig = String(body.razorpay_signature || '').trim();
+    const accountId = String(body.accountId || '').trim();
+    const plan = body.plan === 'yearly' ? 'yearly' : 'monthly';
+
+    if (!orderId || !paymentId || !sig || !accountId) {
+      return sendJson(res, 400, { ok: false, error: 'Missing Razorpay verification fields' });
+    }
+
+    const expected = crypto.createHmac('sha256', RAZORPAY_KEY_SECRET).update(`${orderId}|${paymentId}`).digest('hex');
+    if (!timingSafeHexEqual(expected, sig)) {
+      return sendJson(res, 403, { ok: false, error: 'Invalid payment signature' });
+    }
+
+    const activated = await activateProAccount(accountId, plan, paymentId);
+    return sendJson(res, 200, activated);
+  }
+
+  if (pathname === '/api/payments/razorpay-webhook' && req.method === 'POST') {
+    if (!RAZORPAY_WEBHOOK_SECRET) {
+      return sendJson(res, 400, { ok: false, error: 'RAZORPAY_WEBHOOK_SECRET not configured' });
+    }
+    const raw = await readRawBody(req).catch(() => '');
+    const sig = req.headers['x-razorpay-signature'] || '';
+    const expected = crypto.createHmac('sha256', RAZORPAY_WEBHOOK_SECRET).update(raw).digest('hex');
+    if (!timingSafeHexEqual(expected, sig)) {
+      return sendJson(res, 403, { ok: false, error: 'Invalid webhook signature' });
+    }
+    try {
+      const evt = JSON.parse(raw || '{}');
+      const eventName = evt.event || '';
+      if (eventName === 'payment.captured' || eventName === 'order.paid') {
+        const payEntity = evt.payload?.payment?.entity || {};
+        const orderEntity = evt.payload?.order?.entity || {};
+        const notes = { ...(orderEntity.notes || {}), ...(payEntity.notes || {}) };
+        const noteAccountId = notes.accountId || notes.account_id;
+        if (noteAccountId) {
+          await activateProAccount(noteAccountId, notes.plan || 'monthly', payEntity.id || '');
+        }
+      }
+      return sendJson(res, 200, { ok: true });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
   }
 
   const mappedPath = pathname === '/' ? 'index.html' : pathname === '/admin' ? 'admin.html' : pathname;

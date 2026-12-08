@@ -36,7 +36,7 @@
 
   let store = loadLocalStore();
   let barcodeCatalog = loadCatalog();
-  let serverHealth = { whatsappCloudConfigured: false, webhookConfigured: false, online: false };
+  let serverHealth = { whatsappCloudConfigured: false, webhookConfigured: false, razorpayConfigured: false, online: false };
   let activeFilter = 'all';
   let activeCategoryFilter = 'all';
   let viewMode = localStorage.getItem('sg_view_mode') === 'compact' ? 'compact' : 'cards';
@@ -234,10 +234,11 @@
           online: true,
           whatsappCloudConfigured: Boolean(h.whatsappCloudConfigured),
           webhookConfigured: Boolean(h.webhookConfigured),
+          razorpayConfigured: Boolean(h.razorpayConfigured),
         };
       }
     } catch {
-      serverHealth = { online: false, whatsappCloudConfigured: false, webhookConfigured: false };
+      serverHealth = { online: false, whatsappCloudConfigured: false, webhookConfigured: false, razorpayConfigured: false };
     }
 
     try {
@@ -2555,29 +2556,196 @@
     openModal('proUpgradeModal');
   }
 
-  function handleProCheckout() {
+  let razorpayScriptPromise = null;
+
+  function loadRazorpayCheckoutScript() {
+    if (window.Razorpay) return Promise.resolve();
+    if (razorpayScriptPromise) return razorpayScriptPromise;
+    razorpayScriptPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => {
+        razorpayScriptPromise = null;
+        reject(new Error('Could not load Razorpay checkout'));
+      };
+      document.head.appendChild(s);
+    });
+    return razorpayScriptPromise;
+  }
+
+  function activateProLocally(plan) {
+    const acct = getActiveAccount();
+    if (!acct) return;
+    acct.isPro = true;
+    acct.proPlan = plan === 'yearly' ? 'yearly' : 'monthly';
+    saveStore(false);
+    render();
+    closeModal('proUpgradeModal');
+    showToast('👑 Payment verified! ShelfGuard Pro is active & ads are off.');
+  }
+
+  async function handleProCheckout() {
     const cfg = window.SHELFGUARD_CONFIG || {};
     const notice = $('proPaymentNotice');
+    const payBtn = $('btnPayGoPro');
+    const acct = getActiveAccount();
     const payUrl = String(cfg.RAZORPAY_PAYMENT_LINK || '').trim();
     const playUrl = String(cfg.PLAY_STORE_URL || '').trim();
+    const restorePayBtn = () => {
+      if (payBtn) payBtn.disabled = false;
+      updateProPlanSelection(selectedProPlan);
+    };
 
+    notice.classList.add('hidden');
+    if (!acct) return;
+
+    // 1. Native Android / Google Play Billing bridge (when wrapped for Play Store)
+    if (window.ShelfGuardNativeBilling && typeof window.ShelfGuardNativeBilling.purchasePro === 'function') {
+      try {
+        if (payBtn) {
+          payBtn.disabled = true;
+          payBtn.textContent = '⏳ Opening Google Play Billing...';
+        }
+        const nativeRes = await window.ShelfGuardNativeBilling.purchasePro({
+          accountId: acct.id,
+          plan: selectedProPlan,
+        });
+        if (nativeRes && nativeRes.ok) {
+          activateProLocally(nativeRes.plan || selectedProPlan);
+        } else if (nativeRes && nativeRes.message) {
+          notice.textContent = nativeRes.message;
+          notice.classList.remove('hidden');
+        }
+      } catch (err) {
+        notice.textContent = err?.message || 'Google Play Billing cancelled or failed.';
+        notice.classList.remove('hidden');
+      } finally {
+        restorePayBtn();
+      }
+      return;
+    }
+
+    // 2. Automatic Razorpay Checkout + Server HMAC Verification (Web / PWA)
+    if (serverHealth.online && serverHealth.razorpayConfigured) {
+      try {
+        if (payBtn) {
+          payBtn.disabled = true;
+          payBtn.textContent = '⏳ Starting secure checkout...';
+        }
+        const orderRes = await fetch(`${apiBase()}/api/payments/create-order`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accountId: acct.id, plan: selectedProPlan }),
+        });
+        const orderData = await orderRes.json().catch(() => ({}));
+        if (!orderRes.ok || !orderData.orderId || !orderData.keyId) {
+          throw new Error(orderData.error || 'Unable to start Razorpay order');
+        }
+
+        await loadRazorpayCheckoutScript();
+        if (!window.Razorpay) {
+          throw new Error('Razorpay Checkout unavailable');
+        }
+
+        const rzp = new window.Razorpay({
+          key: orderData.keyId,
+          amount: orderData.amount,
+          currency: orderData.currency || 'INR',
+          name: 'ShelfGuard Pro',
+          description: selectedProPlan === 'yearly' ? 'Yearly Ad-Free + WhatsApp Alerts' : 'Monthly Ad-Free + WhatsApp Alerts',
+          order_id: orderData.orderId,
+          prefill: {
+            name: acct.accountName || '',
+            contact: acct.whatsappNumber || '',
+          },
+          notes: {
+            account_id: acct.id,
+            plan: selectedProPlan,
+          },
+          theme: { color: '#1a73e8' },
+          modal: {
+            ondismiss() {
+              restorePayBtn();
+              notice.textContent = 'Payment cancelled. No amount was charged.';
+              notice.classList.remove('hidden');
+            },
+          },
+          handler: async (paymentResponse) => {
+            try {
+              if (payBtn) {
+                payBtn.disabled = true;
+                payBtn.textContent = '⏳ Verifying payment...';
+              }
+              const verifyRes = await fetch(`${apiBase()}/api/payments/verify`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  accountId: acct.id,
+                  plan: selectedProPlan,
+                  razorpay_order_id: paymentResponse.razorpay_order_id,
+                  razorpay_payment_id: paymentResponse.razorpay_payment_id,
+                  razorpay_signature: paymentResponse.razorpay_signature,
+                }),
+              });
+              const verifyData = await verifyRes.json().catch(() => ({}));
+              if (!verifyRes.ok || !verifyData.ok) {
+                throw new Error(verifyData.error || 'Payment verification failed');
+              }
+              restorePayBtn();
+              activateProLocally(verifyData.plan || selectedProPlan);
+            } catch (verifyErr) {
+              restorePayBtn();
+              notice.textContent = `${verifyErr?.message || 'Verification pending'}. If amount was deducted, Razorpay webhook will activate Pro automatically within a minute.`;
+              notice.classList.remove('hidden');
+            }
+          },
+        });
+
+        rzp.on('payment.failed', (failEvent) => {
+          restorePayBtn();
+          const reason = failEvent?.error?.description || 'Payment failed. Please try again.';
+          notice.textContent = reason;
+          notice.classList.remove('hidden');
+        });
+        rzp.open();
+      } catch (err) {
+        restorePayBtn();
+        notice.textContent = err?.message || 'Unable to launch payment checkout.';
+        notice.classList.remove('hidden');
+      }
+      return;
+    }
+
+    // 3. Payment Link with account note (auto-activates via Razorpay Webhook)
     if (payUrl) {
-      window.open(payUrl, '_blank', 'noopener');
+      let targetUrl = payUrl;
+      try {
+        const u = new URL(payUrl);
+        u.searchParams.set('notes[account_id]', acct.id);
+        u.searchParams.set('notes[plan]', selectedProPlan);
+        targetUrl = u.toString();
+      } catch {
+        // use raw link if not a full URL
+      }
+      window.open(targetUrl, '_blank', 'noopener');
       notice.textContent =
-        'Payment page opened! After completing payment, your Pro Ad-Free plan will be activated by Admin / webhook.';
+        'Payment page opened! Once payment succeeds, Razorpay Webhook activates Pro automatically on your account (refresh after paying).';
       notice.classList.remove('hidden');
       return;
     }
 
+    // 4. Play Store App fallback
     if (playUrl && /Android/i.test(navigator.userAgent || '')) {
       window.open(playUrl, '_blank', 'noopener');
-      notice.textContent = 'Opening Google Play Store for Pro subscription.';
+      notice.textContent = 'Opening Google Play Store for automatic Pro subscription.';
       notice.classList.remove('hidden');
       return;
     }
 
     notice.textContent =
-      'Payment link not configured yet. Add RAZORPAY_PAYMENT_LINK in config.js (or Google Play Billing in Android build), or ask Admin to grant Pro after UPI payment.';
+      'Automatic checkout needs BACKEND_URL in config.js plus RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET & RAZORPAY_WEBHOOK_SECRET on the server (or Google Play Billing on Android).';
     notice.classList.remove('hidden');
   }
 
