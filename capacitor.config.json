@@ -4,7 +4,14 @@
   "webDir": "public",
   "bundledWebRuntime": false,
   "server": {
-    "androidScheme": "https"
+    "url": "https://piyushchoudhary9626-ops.github.io/shelfguard/",
+    "androidScheme": "https",
+    "allowNavigation": [
+      "piyushchoudhary9626-ops.github.io",
+      "piwmojapjgsclqfjouec.supabase.co",
+      "checkout.razorpay.com",
+      "api.razorpay.com"
+    ]
   },
   "plugins": {
     "LocalNotifications": {

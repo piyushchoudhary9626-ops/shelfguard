@@ -4345,4 +4345,24 @@
   render();
   fetchServerStatusAndHydrate().then(() => runAutoExpiryEngine());
   setInterval(() => runAutoExpiryEngine(), 60 * 1000);
+
+  if (window.Capacitor?.Plugins?.App?.addListener) {
+    window.Capacitor.Plugins.App.addListener('backButton', () => {
+      const openModals = Array.from(document.querySelectorAll('.modal:not(.hidden)'));
+      if (openModals.length > 0) {
+        closeModal(openModals[openModals.length - 1].id);
+        return;
+      }
+      const drawer = $('appDrawer');
+      if (drawer && !drawer.classList.contains('hidden')) {
+        closeDrawer();
+        return;
+      }
+      if (!getActiveAccount() && returnUserIdBeforeSwitch && $('btnBackToAppFromAuth')) {
+        $('btnBackToAppFromAuth').click();
+        return;
+      }
+      window.Capacitor.Plugins.App.exitApp();
+    });
+  }
 })();

@@ -1,0 +1,147 @@
+name: Build ShelfGuard Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['main']
+    paths:
+      - 'capacitor.config.json'
+      - '.github/workflows/build-apk.yml'
+      - 'public/icon.svg'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Capacitor & Generate Android Project
+        run: |
+          npm install --no-save @capacitor/core@^6 @capacitor/cli@^6 @capacitor/android@^6 @capacitor/app@^6
+          npx cap add android
+          npx cap sync android
+
+      - name: Configure Icons, Permissions & Camera Support
+        run: |
+          sudo apt-get update && sudo apt-get install -y librsvg2-bin
+          node -e '
+            const fs = require("fs");
+            const { execSync } = require("child_process");
+
+            // Create padded SVG for Android 8+ adaptive foreground
+            const rawSvg = fs.readFileSync("public/icon.svg", "utf8");
+            const paddedSvg = rawSvg.replace("viewBox=\"0 0 512 512\"", "viewBox=\"-85 -85 682 682\"");
+            fs.writeFileSync("/tmp/icon-fg.svg", paddedSvg, "utf8");
+
+            const densities = [
+              ["mdpi", 48, 108],
+              ["hdpi", 72, 162],
+              ["xhdpi", 96, 216],
+              ["xxhdpi", 144, 324],
+              ["xxxhdpi", 192, 432],
+            ];
+            for (const [d, size, fgSize] of densities) {
+              const dir = `android/app/src/main/res/mipmap-${d}`;
+              if (fs.existsSync(dir)) {
+                execSync(`rsvg-convert -w ${size} -h ${size} public/icon.svg -o "${dir}/ic_launcher.png"`);
+                execSync(`rsvg-convert -w ${size} -h ${size} public/icon.svg -o "${dir}/ic_launcher_round.png"`);
+                execSync(`rsvg-convert -w ${fgSize} -h ${fgSize} /tmp/icon-fg.svg -o "${dir}/ic_launcher_foreground.png"`);
+              }
+            }
+
+            const bgPath = "android/app/src/main/res/values/ic_launcher_background.xml";
+            const fsPath = require("path");
+            // Remove any default drawable/mipmap background/foreground XMLs so there are zero duplicate resources
+            for (const sub of ["drawable", "drawable-v24"]) {
+              for (const fname of ["ic_launcher_background.xml", "ic_launcher_foreground.xml"]) {
+                const p = fsPath.join("android/app/src/main/res", sub, fname);
+                if (fs.existsSync(p)) fs.unlinkSync(p);
+              }
+            }
+            fs.mkdirSync(fsPath.dirname(bgPath), { recursive: true });
+            fs.writeFileSync(bgPath, `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0f766e</color>\n</resources>\n`);
+
+            const anydpiDir = "android/app/src/main/res/mipmap-anydpi-v26";
+            fs.mkdirSync(anydpiDir, { recursive: true });
+            const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n`;
+            fs.writeFileSync(fsPath.join(anydpiDir, "ic_launcher.xml"), adaptiveXml);
+            fs.writeFileSync(fsPath.join(anydpiDir, "ic_launcher_round.xml"), adaptiveXml);
+
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let manifest = fs.readFileSync(manifestPath, "utf8");
+            const perms = [
+              `<uses-permission android:name="android.permission.CAMERA" />`,
+              `<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />`,
+              `<uses-feature android:name="android.hardware.camera" android:required="false" />`,
+            ].filter((p) => !manifest.includes(p)).join("\n    ");
+            if (perms) {
+              manifest = manifest.replace("</manifest>", `    ${perms}\n</manifest>`);
+              fs.writeFileSync(manifestPath, manifest, "utf8");
+            }
+
+            const mainActPath = "android/app/src/main/java/in/shelfguard/app/MainActivity.java";
+            fs.writeFileSync(mainActPath, `package in.shelfguard.app;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, 1001);
+            }
+        }
+    }
+}
+`, "utf8");
+          '
+
+      - name: Build Installable APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          mkdir -p ../dist-apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist-apk/ShelfGuard.apk
+
+      - name: Upload ShelfGuard APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShelfGuard-Android-APK
+          path: dist-apk/ShelfGuard.apk
+
+      - name: Publish Direct Download Release (latest-apk)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk dist-apk/ShelfGuard.apk --clobber
+          else
+            gh release create latest-apk dist-apk/ShelfGuard.apk \
+              --title "ShelfGuard Android APK (Live Auto-Update)" \
+              --notes "Installable Android APK synced live with https://piyushchoudhary9626-ops.github.io/shelfguard/. Updates pushed to GitHub Pages appear automatically inside the app."
+          fi
