@@ -152,7 +152,10 @@
     if (cloudEnabled()) {
       const res = await window.ShelfGuardCloud.adminOverview(entered);
       if (!res || !res.ok) {
-        errEl.textContent = 'Invalid cloud admin passcode.';
+        errEl.textContent =
+          res?.error === 'UNAUTHORIZED'
+            ? 'Invalid cloud admin passcode. Use "Forgot Passcode?" below to reset via Supabase SQL Editor.'
+            : `Cloud connection error: ${res?.error || 'Check Supabase config'}`;
         errEl.classList.remove('hidden');
         return;
       }
@@ -175,6 +178,19 @@
     sessionStorage.setItem(ADMIN_PASS_TEMP, entered);
     $('adminPasscodeInput').value = '';
     syncView();
+  });
+
+  $('btnAdminForgot').addEventListener('click', () => {
+    $('adminForgotBox').classList.toggle('hidden');
+  });
+
+  $('btnCopyAdminSql').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('adminResetSql').textContent);
+      showToast('Reset SQL copied! Paste in Supabase SQL Editor.');
+    } catch {
+      showToast('Copy failed — select the SQL text manually.');
+    }
   });
 
   $('btnAdminRefresh').addEventListener('click', async () => {

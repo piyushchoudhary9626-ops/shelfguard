@@ -25,9 +25,20 @@
       <p class="muted-note">Restricted owner portal. View registered users, app downloads/installs, tracked items, and notification metrics.</p>
       <form id="adminLoginForm" class="auth-form">
         <div class="form-group">
-          <label for="adminPasscodeInput">Admin Passcode *</label>
+          <div class="label-row">
+            <label for="adminPasscodeInput">Admin Passcode *</label>
+            <button type="button" class="link-btn" id="btnAdminForgot">Forgot Passcode?</button>
+          </div>
           <input type="password" id="adminPasscodeInput" required inputmode="numeric" placeholder="Enter admin passcode" />
           <p class="field-error hidden" id="adminLoginError"></p>
+        </div>
+        <div class="recovery-box hidden" id="adminForgotBox">
+          <strong>Reset Cloud Admin Passcode</strong>
+          <p class="muted-note" style="margin: 4px 0 8px;">For security, only the Supabase project owner can reset the Admin passcode. Run this in <strong>Supabase → SQL Editor</strong> (replace <code>123456</code> with your new passcode):</p>
+          <code class="stk-payload" id="adminResetSql" style="background:#fff;padding:8px;border-radius:8px;border:1px solid var(--border);user-select:all;">update public.sg_admin_config set passcode_hash = encode(digest('123456', 'sha256'), 'hex') where id = 1;</code>
+          <div class="form-actions" style="margin-top:8px;">
+            <button type="button" class="btn btn-sm btn-outline" id="btnCopyAdminSql">Copy SQL</button>
+          </div>
         </div>
         <button type="submit" class="btn btn-primary btn-lg full-btn">Unlock Admin Portal</button>
       </form>
