@@ -1,5 +1,5 @@
-const CACHE_NAME = 'shelfguard-v40';
-const ASSETS = ['./', './index.html', './styles.css', './app.js', './cloud.js', './config.js', './manifest.json', './icon.svg', './apple-touch-icon.png', './icon-192.png', './icon-512.png'];
+const CACHE_NAME = 'shelfguard-v41';
+const ASSETS = ['./', './index.html', './styles.css?v=41', './app.js?v=41', './cloud.js?v=41', './config.js?v=41', './manifest.json', './icon.svg', './apple-touch-icon.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -19,10 +19,16 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET' || event.request.url.includes('/api/')) {
     return;
   }
+  if (event.request.cache === 'only-if-cached' && event.request.mode !== 'same-origin') {
+    return;
+  }
 
-  // Network-first so mobile devices always receive latest UI updates when online
+  const sameOrigin = new URL(event.request.url).origin === self.location.origin;
+  const netReq = sameOrigin ? new Request(event.request, { cache: 'no-cache' }) : event.request;
+
+  // Network-first with HTTP cache revalidation so GitHub Pages/APK updates reflect immediately
   event.respondWith(
-    fetch(event.request)
+    fetch(netReq)
       .then((networkRes) => {
         if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
           const clone = networkRes.clone();

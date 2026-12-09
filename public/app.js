@@ -1589,7 +1589,7 @@
       m4y: 'may', hay: 'may',
       '1un': 'jun', iun: 'jun', jvn: 'jun',
       '1ul': 'jul', iul: 'jul', jvl: 'jul',
-      au6: 'aug', a0g: 'aug', auc: 'aug', '4ug': 'aug', hug: 'aug', huc: 'aug', hu6: 'aug', avg: 'aug', ag6: 'aug',
+      au6: 'aug', a0g: 'aug', auc: 'aug', '4ug': 'aug', hug: 'aug', huc: 'aug', hu6: 'aug', avg: 'aug', ag6: 'aug', rug: 'aug', bug: 'aug', alg: 'aug', sug: 'aug',
       '5ep': 'sep', s3p: 'sep',
       '0ct': 'oct', dct: 'oct', o0t: 'oct',
       n0v: 'nov', hov: 'nov', mov: 'nov',
@@ -1740,7 +1740,7 @@
     }
 
     // Best-effort clean product name line
-    const skipLineRe = /\b(exp|expiry|pkd|mfd|mfg|packed|best before|best if used|best used|use by|use before|sell by|consume before|valid|mrp|m\.r\.p|incl\.?\s*of|taxes|batch|lot|fssai|lic|net\s*wt|weight|ingredients|marketed|manufactured|customer|toll\s*free|email|www\.|http|instagram|whatsapp|facebook|youtube|snapchat|screenshot)\b/i;
+    const skipLineRe = /\b(exp|expiry|pkd|mfd|mfg|packed|best\s*before|best\s*if\s*use[dp]?|best\s*used|use\s*by|use\s*before|sell\s*by|consume\s*before|valid|mrp|m\.r\.p|incl\.?\s*of|taxes|batch|lot|fssai|lic|net\s*wt|weight|ingredients|marketed|manufactured|customer|toll\s*free|email|www\.|http|instagram|whatsapp|facebook|youtube|snapchat|screenshot)\b/i;
     const isOcrDateLine = (lineStr) => {
       const m = lineStr.match(/^([A-Za-z0-9]{3,9})\s+\d{1,2}\s+\d{2,4}\b/i);
       if (!m) return false;
@@ -1764,57 +1764,50 @@
     return out;
   }
 
-  async function preprocessImageForOcr(file, softDotBridge = true) {
+  async function preprocessImageForOcr(file, options = {}) {
+    const { centerCrop = false, angleDeg = 0 } = options;
     try {
       const bitmap = await createImageBitmap(file);
-      const maxDim = 1600;
-      const targetMin = 1100;
-      const baseMax = Math.max(bitmap.width, bitmap.height);
+      const sx = centerCrop ? Math.round(bitmap.width * 0.14) : 0;
+      const sy = centerCrop ? Math.round(bitmap.height * 0.14) : 0;
+      const sw = centerCrop ? Math.max(1, Math.round(bitmap.width * 0.72)) : bitmap.width;
+      const sh = centerCrop ? Math.max(1, Math.round(bitmap.height * 0.68)) : bitmap.height;
+
+      const maxDim = 1500;
+      const baseMax = Math.max(sw, sh);
+      const targetMin = centerCrop ? 1350 : 1024;
       const scale = baseMax < targetMin ? Math.min(maxDim / baseMax, targetMin / baseMax) : Math.min(1, maxDim / baseMax);
-      const w = Math.max(1, Math.round(bitmap.width * scale));
-      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const w = Math.max(1, Math.round(sw * scale));
+      const h = Math.max(1, Math.round(sh * scale));
+
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d');
-      ctx.drawImage(bitmap, 0, 0, w, h);
+      ctx.fillStyle = '#e5e5e5';
+      ctx.fillRect(0, 0, w, h);
+
+      if (angleDeg) {
+        ctx.save();
+        ctx.translate(w / 2, h / 2);
+        ctx.rotate((angleDeg * Math.PI) / 180);
+        ctx.drawImage(bitmap, sx, sy, sw, sh, -w / 2, -h / 2, w, h);
+        ctx.restore();
+      } else {
+        ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, w, h);
+      }
+
+      // Pure lossless grayscale preserves faint 1px dot-matrix ink dots without JPEG artifacts or white washout
       const imgData = ctx.getImageData(0, 0, w, h);
       const d = imgData.data;
-
-      const grayBuf = new Uint8Array(w * h);
-      for (let idx = 0, p = 0; idx < grayBuf.length; idx++, p += 4) {
-        grayBuf[idx] = Math.round(0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]);
-      }
-
-      if (softDotBridge) {
-        // Gentle 3x3 Gaussian dot-bridge [1,2,1 / 2,4,2 / 1,2,1] + contrast preserves shapes like "A" and "6" on dot-matrix prints
-        for (let y = 0; y < h; y++) {
-          const ym = Math.max(0, y - 1);
-          const yp = Math.min(h - 1, y + 1);
-          for (let x = 0; x < w; x++) {
-            const xm = Math.max(0, x - 1);
-            const xp = Math.min(w - 1, x + 1);
-            const weighted =
-              (grayBuf[ym * w + xm] + 2 * grayBuf[ym * w + x] + grayBuf[ym * w + xp] +
-               2 * grayBuf[y * w + xm] + 4 * grayBuf[y * w + x] + 2 * grayBuf[y * w + xp] +
-               grayBuf[yp * w + xm] + 2 * grayBuf[yp * w + x] + grayBuf[yp * w + xp]) >> 4;
-            const boosted = Math.max(0, Math.min(255, Math.round((weighted - 128) * 1.65 + 128)));
-            const p = (y * w + x) * 4;
-            d[p] = boosted;
-            d[p + 1] = boosted;
-            d[p + 2] = boosted;
-          }
-        }
-      } else {
-        for (let idx = 0, p = 0; idx < grayBuf.length; idx++, p += 4) {
-          const boosted = Math.max(0, Math.min(255, Math.round((grayBuf[idx] - 128) * 1.5 + 128)));
-          d[p] = boosted;
-          d[p + 1] = boosted;
-          d[p + 2] = boosted;
-        }
+      for (let i = 0; i < d.length; i += 4) {
+        const gray = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+        d[i] = gray;
+        d[i + 1] = gray;
+        d[i + 2] = gray;
       }
       ctx.putImageData(imgData, 0, 0);
-      return await new Promise((resolve) => canvas.toBlob((b) => resolve(b || file), 'image/jpeg', 0.94));
+      return await new Promise((resolve) => canvas.toBlob((b) => resolve(b || file), 'image/png'));
     } catch {
       return file;
     }
@@ -1824,43 +1817,68 @@
     await loadTesseractScript();
     if (!window.Tesseract) throw new Error('Text reader unavailable');
 
-    // Pass 1: Soft dot-bridge grayscale (handles both crisp labels and dot-matrix stamps without mangling digits)
-    const prepared1 = await preprocessImageForOcr(file, true);
-    const res1 = await window.Tesseract.recognize(prepared1, 'eng', {
-      logger: (m) => {
-        if (onProgress && m?.status) {
-          const pct = typeof m.progress === 'number' ? ` (${Math.round(m.progress * 100)}%)` : '';
-          onProgress(`${m.status === 'recognizing text' ? 'Reading printed text' : 'Preparing reader'}${pct}...`);
-        }
-      },
-    });
-    const raw1 = res1?.data?.text || '';
-    const parsed1 = parsePackLabelOcrText(raw1);
-    if (parsed1.expiryDate) {
-      return { rawText: raw1, parsed: parsed1 };
+    const ocrRecognize = async (blob, labelText) => {
+      const res = await window.Tesseract.recognize(blob, 'eng', {
+        logger: (m) => {
+          if (onProgress && m?.status) {
+            const pct = typeof m.progress === 'number' ? ` (${Math.round(m.progress * 100)}%)` : '';
+            onProgress(`${m.status === 'recognizing text' ? labelText : 'Preparing reader'}${pct}...`);
+          }
+        },
+      });
+      const rawText = res?.data?.text || '';
+      return { rawText, parsed: parsePackLabelOcrText(rawText) };
+    };
+
+    const currentYear = new Date().getFullYear();
+    const isCurrentOrFuture = (iso) => Boolean(iso) && Number(iso.slice(0, 4)) >= currentYear;
+
+    // Pass 1: Full-frame lossless grayscale PNG
+    const prep1 = await preprocessImageForOcr(file, { centerCrop: false, angleDeg: 0 });
+    const pass1 = await ocrRecognize(prep1, 'Reading printed text');
+    if (isCurrentOrFuture(pass1.parsed.expiryDate)) {
+      return pass1;
     }
 
-    // Pass 2: Sharp grayscale fallback
-    if (onProgress) onProgress('Re-checking label contrast (Pass 2)...');
-    const prepared2 = await preprocessImageForOcr(file, false);
-    const res2 = await window.Tesseract.recognize(prepared2, 'eng', {
-      logger: (m) => {
-        if (onProgress && m?.status === 'recognizing text') {
-          const pct = typeof m.progress === 'number' ? ` (${Math.round(m.progress * 100)}%)` : '';
-          onProgress(`Re-reading label${pct}...`);
-        }
-      },
-    });
-    const raw2 = res2?.data?.text || '';
-    const parsed2 = parsePackLabelOcrText(raw2);
+    // Pass 2: Center-cropped + gentle -7deg deskew (recovers tilted carton/pack stamps cleanly)
+    if (onProgress) onProgress('Checking center label & angle (Pass 2)...');
+    const prep2 = await preprocessImageForOcr(file, { centerCrop: true, angleDeg: -7 });
+    const pass2 = await ocrRecognize(prep2, 'Reading tilted label');
+    if (isCurrentOrFuture(pass2.parsed.expiryDate)) {
+      return {
+        rawText: pass2.rawText,
+        parsed: {
+          name: pass1.parsed.name || pass2.parsed.name || '',
+          expiryDate: pass2.parsed.expiryDate,
+          mfgDate: pass2.parsed.mfgDate || pass1.parsed.mfgDate || '',
+          price: pass1.parsed.price !== '' ? pass1.parsed.price : pass2.parsed.price,
+          batch: pass2.parsed.batch || pass1.parsed.batch || '',
+        },
+      };
+    }
+
+    // Pass 3: Try +7deg deskew only if neither Pass 1 nor Pass 2 found any expiry date
+    let pass3 = null;
+    if (!pass1.parsed.expiryDate && !pass2.parsed.expiryDate) {
+      if (onProgress) onProgress('Re-checking opposite angle (Pass 3)...');
+      const prep3 = await preprocessImageForOcr(file, { centerCrop: true, angleDeg: 7 });
+      pass3 = await ocrRecognize(prep3, 'Reading opposite angle');
+    }
+
+    const bestExpiry =
+      pass2.parsed.expiryDate ||
+      pass1.parsed.expiryDate ||
+      pass3?.parsed?.expiryDate ||
+      '';
+
     return {
-      rawText: `${raw1}\n${raw2}`.trim(),
+      rawText: [pass1.rawText, pass2.rawText, pass3?.rawText].filter(Boolean).join('\n').trim(),
       parsed: {
-        name: parsed1.name || parsed2.name || '',
-        expiryDate: parsed2.expiryDate || parsed1.expiryDate || '',
-        mfgDate: parsed1.mfgDate || parsed2.mfgDate || '',
-        price: parsed1.price !== '' ? parsed1.price : parsed2.price,
-        batch: parsed1.batch || parsed2.batch || '',
+        name: pass1.parsed.name || pass2.parsed.name || pass3?.parsed?.name || '',
+        expiryDate: bestExpiry,
+        mfgDate: pass1.parsed.mfgDate || pass2.parsed.mfgDate || pass3?.parsed?.mfgDate || '',
+        price: pass1.parsed.price !== '' ? pass1.parsed.price : (pass2.parsed.price !== '' ? pass2.parsed.price : (pass3?.parsed?.price ?? '')),
+        batch: pass1.parsed.batch || pass2.parsed.batch || pass3?.parsed?.batch || '',
       },
     };
   }
