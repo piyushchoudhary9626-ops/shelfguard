@@ -1579,12 +1579,18 @@
     return formatDateInput(addDays(dt, Number(daysToAdd || 0)));
   }
 
+  function normalizeOcrMonthName(rawMon) {
+    const clean = String(rawMon || '').trim().toLowerCase();
+    const fixes = { au6: 'aug', a0g: 'aug', '0ct': 'oct', n0v: 'nov', d3c: 'dec', f3b: 'feb', m4r: 'mar' };
+    return fixes[clean] || clean;
+  }
+
   function normalizeOcrDateCandidate(raw) {
     let s = String(raw || '').trim();
     if (!s) return '';
     s = s.replace(/(?<=\d)[Oo]|[Oo](?=\d)/g, '0');
-    // Normalize dots/spaces around separators inside numeric dates e.g. 20.12.2026 -> 20/12/2026
-    const dotted = s.replace(/\s+/g, ' ').replace(/(\d)\.(\d)/g, '$1/$2');
+    // Normalize dots/spaces/commas around separators inside dates e.g. 20.12.2026 -> 20/12/2026
+    const dotted = s.replace(/,/g, ' ').replace(/\s+/g, ' ').replace(/(\d)\.(\d)/g, '$1/$2');
     const base = normalizeImportedDate(dotted);
     if (base) return base;
 
@@ -1595,11 +1601,34 @@
       nov: 11, november: 11, dec: 12, december: 12,
     };
 
+    // Month-first dot-matrix format: AUG 28 26, AUG 28 2026, AUG-28-2026
+    const monDY = dotted.match(/^([A-Za-z0-9]{3,9})[\s.\/-]+([0-9OoB]{1,2})(?:st|nd|rd|th)?[\s.\/-]+([0-9OoB]{2,4})$/i);
+    if (monDY) {
+      const mo = MONTHS[normalizeOcrMonthName(monDY[1])];
+      const dClean = Number(monDY[2].replace(/[Oo]/g, '0').replace(/B/g, '8'));
+      const yTok = monDY[3].replace(/[Oo]/g, '0').replace(/B/g, '8');
+      const yr = yTok.length === 2 ? 2000 + Number(yTok) : Number(yTok);
+      if (mo && yr >= 2020 && yr <= 2045) {
+        return makeIsoDate(yr, mo, dClean);
+      }
+    }
+
+    // Day-first 2-digit year with Month name: 28 AUG 26
+    const dMonYy = dotted.match(/^([0-9Oo]{1,2})[\s.\/-]+([A-Za-z0-9]{3,9})[\s.\/-]+([0-9Oo]{2})$/i);
+    if (dMonYy) {
+      const mo = MONTHS[normalizeOcrMonthName(dMonYy[2])];
+      const dClean = Number(dMonYy[1].replace(/[Oo]/g, '0'));
+      const yr = 2000 + Number(dMonYy[3].replace(/[Oo]/g, '0'));
+      if (mo && yr >= 2020 && yr <= 2045) {
+        return makeIsoDate(yr, mo, dClean);
+      }
+    }
+
     // MMM-YY or MMM YY (e.g. DEC 26, DEC-26)
-    const monYy = dotted.match(/^([A-Za-z]{3,9})[-\s\/]+(\d{2})$/);
+    const monYy = dotted.match(/^([A-Za-z0-9]{3,9})[-\s\/]+([0-9Oo]{2})$/);
     if (monYy) {
-      const mo = MONTHS[monYy[1].toLowerCase()];
-      const yr = 2000 + Number(monYy[2]);
+      const mo = MONTHS[normalizeOcrMonthName(monYy[1])];
+      const yr = 2000 + Number(monYy[2].replace(/[Oo]/g, '0'));
       if (mo && yr >= 2020 && yr <= 2045) {
         return makeIsoDate(yr, mo, new Date(yr, mo, 0).getDate());
       }
@@ -1627,23 +1656,27 @@
     const out = { name: '', expiryDate: '', mfgDate: '', price: '', batch: '' };
     if (!text.trim()) return out;
 
-    const DATE_PAT = '(\\d{4}[-\\/.]\\d{1,2}[-\\/.]\\d{1,2}|\\d{1,2}[-\\/.]\\d{1,2}[-\\/.]\\d{2,4}|\\d{1,2}[-\\/.]\\d{2,4}|\\d{1,2}[-\\s]+[A-Za-z]{3,9}[-\\s]+\\d{2,4}|[A-Za-z]{3,9}[-\\s\\/]+\\d{2,4})';
+    // Strip HH:MM:SS timestamps so they never confuse fallback date matching
+    const textNoTimes = text.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ');
 
-    const mfgRe = new RegExp(`(?:pkd|mfd|mfg|packed(?:\\s*on)?|dom|m\\.?\\s*f\\.?\\s*g\\.?)\\s*(?:date)?\\s*[:=\\-\\.]*\\s*${DATE_PAT}`, 'i');
-    const mfgMatch = text.match(mfgRe);
+    // Order matters: Month Day Year MUST come before Month Year so "AUG 28 26" is not misread as "AUG 2028"
+    const DATE_PAT = '(\\d{4}[-\\/.]\\d{1,2}[-\\/.]\\d{1,2}|\\d{1,2}[-\\/.]\\d{1,2}[-\\/.]\\d{2,4}|[A-Za-z0-9]{3,9}[,\\s.\\/-]+[0-9OoB]{1,2}(?:st|nd|rd|th)?[,\\s.\\/-]+[0-9OoB]{2,4}|\\d{1,2}[-\\s]+[A-Za-z0-9]{3,9}[-\\s]+\\d{2,4}|[A-Za-z0-9]{3,9}[-\\s\\/]+\\d{2,4}|\\d{1,2}[-\\/.]\\d{2,4})';
+
+    const mfgRe = new RegExp(`(?:pkd|mfd|mfg|packed(?:\\s*on)?|dom|m\\.?\\s*f\\.?\\s*g\\.?)\\s*(?:date)?\\s*[:=\\-\\.\\n]*\\s*${DATE_PAT}`, 'i');
+    const mfgMatch = textNoTimes.match(mfgRe);
     if (mfgMatch) {
       out.mfgDate = normalizeOcrDateCandidate(mfgMatch[1]);
     }
 
-    const expRe = new RegExp(`(?:exp(?:iry)?(?:\\s*date)?|use\\s*by|valid\\s*(?:upto|till)|best\\s*before(?:\\s*date)?|b\\.?\\s*b\\.?)\\s*[:=\\-\\.]*\\s*${DATE_PAT}`, 'i');
-    const expMatch = text.match(expRe);
+    const expRe = new RegExp(`(?:exp(?:iry)?(?:\\s*date)?|best\\s*if\\s*used\\s*by|best\\s*used\\s*by|best\\s*by|use\\s*(?:by|before)|sell\\s*by|consume\\s*before|valid\\s*(?:up\\s*to|till)|best\\s*before(?:\\s*date)?|b\\.?\\s*b\\.?\\s*d?|u\\.?\\s*b\\.?\\s*d?)\\s*[:=\\-\\.\\n]*\\s*${DATE_PAT}`, 'i');
+    const expMatch = textNoTimes.match(expRe);
     if (expMatch) {
       out.expiryDate = normalizeOcrDateCandidate(expMatch[1]);
     }
 
     // "Best before 6 months from packaging / MFG" calculation
     if (!out.expiryDate && out.mfgDate) {
-      const durMatch = text.match(/(?:best\s*before|use\s*within|consume\s*within|shelf\s*life)[^.\n]{0,36}?\b(\d{1,3})\s*(months?|mths?|mos?|years?|yrs?|days?)\b/i);
+      const durMatch = textNoTimes.match(/(?:best\s*before|use\s*within|consume\s*within|shelf\s*life)[^.\n]{0,36}?\b(\d{1,3})\s*(months?|mths?|mos?|years?|yrs?|days?)\b/i);
       if (durMatch) {
         const num = Number(durMatch[1]);
         const unit = durMatch[2].toLowerCase();
@@ -1662,7 +1695,7 @@
       const allRe = new RegExp(DATE_PAT, 'gi');
       const candidates = [];
       let m;
-      while ((m = allRe.exec(text)) !== null) {
+      while ((m = allRe.exec(textNoTimes)) !== null) {
         const iso = normalizeOcrDateCandidate(m[1]);
         if (!iso) continue;
         const yr = Number(iso.slice(0, 4));
@@ -1694,14 +1727,15 @@
     }
 
     // Best-effort clean product name line
-    const skipLineRe = /\b(exp|expiry|pkd|mfd|mfg|packed|best before|use by|valid|mrp|m\.r\.p|incl\.?\s*of|taxes|batch|lot|fssai|lic|net\s*wt|weight|ingredients|marketed|manufactured|customer|toll\s*free|email|www\.|http)/i;
+    const skipLineRe = /\b(exp|expiry|pkd|mfd|mfg|packed|best before|best if used|best used|use by|use before|sell by|consume before|valid|mrp|m\.r\.p|incl\.?\s*of|taxes|batch|lot|fssai|lic|net\s*wt|weight|ingredients|marketed|manufactured|customer|toll\s*free|email|www\.|http|instagram|whatsapp|facebook|youtube|snapchat|screenshot)\b/i;
+    const dateLikeLineRe = /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2}\s+\d{2,4}$/i;
     const lines = text
       .split('\n')
       .map((l) => l.replace(/[^\w\s&().,/-]/g, ' ').replace(/\s+/g, ' ').trim())
       .filter((l) => l.length >= 3 && l.length <= 65 && /[A-Za-z]{3,}/.test(l));
     for (const line of lines) {
-      if (skipLineRe.test(line)) continue;
-      if (/^\d[\d\s./-]*$/.test(line)) continue;
+      if (skipLineRe.test(line) || dateLikeLineRe.test(line)) continue;
+      if (/^\d[\d\s./:-]*$/.test(line)) continue;
       out.name = line;
       break;
     }
@@ -1709,11 +1743,12 @@
     return out;
   }
 
-  async function preprocessImageForOcr(file) {
+  async function preprocessImageForOcr(file, dotMatrixMode = false) {
     try {
       const bitmap = await createImageBitmap(file);
-      const maxDim = 1400;
-      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+      const maxDim = 1500;
+      const minScale = dotMatrixMode && Math.max(bitmap.width, bitmap.height) < 1000 ? 1100 / Math.max(bitmap.width, bitmap.height) : 1;
+      const scale = Math.min(maxDim / Math.max(bitmap.width, bitmap.height), Math.max(1, minScale));
       const w = Math.max(1, Math.round(bitmap.width * scale));
       const h = Math.max(1, Math.round(bitmap.height * scale));
       const canvas = document.createElement('canvas');
@@ -1723,16 +1758,46 @@
       ctx.drawImage(bitmap, 0, 0, w, h);
       const imgData = ctx.getImageData(0, 0, w, h);
       const d = imgData.data;
-      // Grayscale + contrast boost makes dot-matrix EXP / MRP print much clearer
-      for (let i = 0; i < d.length; i += 4) {
-        const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-        const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.45 + 128));
-        d[i] = boosted;
-        d[i + 1] = boosted;
-        d[i + 2] = boosted;
+
+      if (!dotMatrixMode) {
+        for (let i = 0; i < d.length; i += 4) {
+          const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.55 + 128));
+          d[i] = boosted;
+          d[i + 1] = boosted;
+          d[i + 2] = boosted;
+        }
+        ctx.putImageData(imgData, 0, 0);
+      } else {
+        // Connect inkjet dot-matrix characters via 3x3 dark-pixel dilation + adaptive contrast
+        const grayBuf = new Uint8Array(w * h);
+        for (let idx = 0, p = 0; idx < grayBuf.length; idx++, p += 4) {
+          grayBuf[idx] = Math.round(0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]);
+        }
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            let minVal = 255;
+            const y0 = Math.max(0, y - 1);
+            const y1 = Math.min(h - 1, y + 1);
+            const x0 = Math.max(0, x - 1);
+            const x1 = Math.min(w - 1, x + 1);
+            for (let ny = y0; ny <= y1; ny++) {
+              const row = ny * w;
+              for (let nx = x0; nx <= x1; nx++) {
+                const v = grayBuf[row + nx];
+                if (v < minVal) minVal = v;
+              }
+            }
+            const stretched = Math.max(0, Math.min(255, Math.round((minVal - 128) * 1.45 + 128)));
+            const p = (y * w + x) * 4;
+            d[p] = stretched;
+            d[p + 1] = stretched;
+            d[p + 2] = stretched;
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
       }
-      ctx.putImageData(imgData, 0, 0);
-      return await new Promise((resolve) => canvas.toBlob((b) => resolve(b || file), 'image/jpeg', 0.92));
+      return await new Promise((resolve) => canvas.toBlob((b) => resolve(b || file), 'image/jpeg', 0.94));
     } catch {
       return file;
     }
@@ -1741,8 +1806,9 @@
   async function runPackPhotoOcr(file, onProgress) {
     await loadTesseractScript();
     if (!window.Tesseract) throw new Error('Text reader unavailable');
-    const prepared = await preprocessImageForOcr(file);
-    const res = await window.Tesseract.recognize(prepared, 'eng', {
+
+    const prepared1 = await preprocessImageForOcr(file, false);
+    const res1 = await window.Tesseract.recognize(prepared1, 'eng', {
       logger: (m) => {
         if (onProgress && m?.status) {
           const pct = typeof m.progress === 'number' ? ` (${Math.round(m.progress * 100)}%)` : '';
@@ -1750,8 +1816,36 @@
         }
       },
     });
-    const rawText = res?.data?.text || '';
-    return { rawText, parsed: parsePackLabelOcrText(rawText) };
+    const raw1 = res1?.data?.text || '';
+    const parsed1 = parsePackLabelOcrText(raw1);
+    if (parsed1.expiryDate) {
+      return { rawText: raw1, parsed: parsed1 };
+    }
+
+    // Pass 2: Connect dot-matrix inkjet dots for hard stamps like "AUG 28 26"
+    if (onProgress) onProgress('Enhancing dot-matrix print (Pass 2)...');
+    const prepared2 = await preprocessImageForOcr(file, true);
+    const res2 = await window.Tesseract.recognize(prepared2, 'eng', {
+      tessedit_pageseg_mode: '11',
+      logger: (m) => {
+        if (onProgress && m?.status === 'recognizing text') {
+          const pct = typeof m.progress === 'number' ? ` (${Math.round(m.progress * 100)}%)` : '';
+          onProgress(`Re-reading dot-matrix print${pct}...`);
+        }
+      },
+    });
+    const raw2 = res2?.data?.text || '';
+    const parsed2 = parsePackLabelOcrText(raw2);
+    return {
+      rawText: `${raw1}\n${raw2}`.trim(),
+      parsed: {
+        name: parsed1.name || parsed2.name || '',
+        expiryDate: parsed2.expiryDate || parsed1.expiryDate || '',
+        mfgDate: parsed1.mfgDate || parsed2.mfgDate || '',
+        price: parsed1.price !== '' ? parsed1.price : parsed2.price,
+        batch: parsed1.batch || parsed2.batch || '',
+      },
+    };
   }
 
   async function handlePackPhotoScan(file, source = 'scanner') {
@@ -1765,7 +1859,7 @@
 
     try {
       setStatus('Loading text scanner...');
-      const { parsed } = await runPackPhotoOcr(file, setStatus);
+      const { rawText, parsed } = await runPackPhotoOcr(file, setStatus);
       const foundParts = [];
       if (parsed.expiryDate) foundParts.push(`Expiry ${parsed.expiryDate}`);
       if (parsed.price !== '') foundParts.push(`MRP ₹${parsed.price}`);
@@ -1774,18 +1868,24 @@
         foundParts.push(`Name "${parsed.name}"`);
       }
 
+      const ocrSnippet = String(rawText || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+
       if (source === 'form') {
         if (parsed.expiryDate) $('fieldExpiry').value = parsed.expiryDate;
         if (parsed.price !== '' && !$('fieldPrice').value) $('fieldPrice').value = parsed.price;
         if (parsed.batch && !$('fieldBatch').value) $('fieldBatch').value = parsed.batch;
         if (parsed.name && !$('fieldName').value.trim()) $('fieldName').value = parsed.name;
 
-        if (foundParts.length > 0) {
-          setStatus(`Detected: ${foundParts.join(' • ')}`);
+        if (parsed.expiryDate || foundParts.length > 0) {
+          setStatus(
+            parsed.expiryDate
+              ? `Detected: ${foundParts.join(' • ')}`
+              : `Detected ${foundParts.join(' • ')} (no expiry date matched${ocrSnippet ? `; read: "${ocrSnippet}"` : ''})`
+          );
           showToast(`Read from photo: ${foundParts.join(', ')}`);
         } else {
-          setStatus('Could not read EXP/MRP clearly. Try a sharper close-up photo in bright light.');
-          showToast('No clear Expiry/MRP printed text detected — try a closer photo.');
+          setStatus(`Could not detect Expiry/MRP${ocrSnippet ? ` (read: "${ocrSnippet}")` : ''}. Try cropping closer to the date.`);
+          showToast('Expiry not readable — crop closer to the date or enter manually.');
         }
         return;
       }
@@ -1793,9 +1893,9 @@
       stopCamera();
       closeModal('scannerModal');
       const hint =
-        foundParts.length > 0
+        parsed.expiryDate
           ? `Read from pack photo: ${foundParts.join(' • ')}. Verify details before saving.`
-          : 'Could not clearly read printed Expiry/MRP from that photo. Enter details manually or try a clearer close-up.';
+          : `Checked photo${foundParts.length ? ` (${foundParts.join(' • ')})` : ''}${ocrSnippet ? ` — OCR read: "${ocrSnippet}"` : ''}. Crop closer to the date or enter Expiry manually.`;
 
       openItemModal({
         name: parsed.name || '',
