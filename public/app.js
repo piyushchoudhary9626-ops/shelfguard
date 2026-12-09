@@ -1581,7 +1581,20 @@
 
   function normalizeOcrMonthName(rawMon) {
     const clean = String(rawMon || '').trim().toLowerCase();
-    const fixes = { au6: 'aug', a0g: 'aug', '0ct': 'oct', n0v: 'nov', d3c: 'dec', f3b: 'feb', m4r: 'mar' };
+    const fixes = {
+      '1an': 'jan', ian: 'jan', jam: 'jan',
+      f3b: 'feb', eeb: 'feb', reb: 'feb',
+      m4r: 'mar', har: 'mar',
+      '4pr': 'apr', hpr: 'apr',
+      m4y: 'may', hay: 'may',
+      '1un': 'jun', iun: 'jun', jvn: 'jun',
+      '1ul': 'jul', iul: 'jul', jvl: 'jul',
+      au6: 'aug', a0g: 'aug', auc: 'aug', '4ug': 'aug', hug: 'aug', huc: 'aug', hu6: 'aug', avg: 'aug', ag6: 'aug',
+      '5ep': 'sep', s3p: 'sep',
+      '0ct': 'oct', dct: 'oct', o0t: 'oct',
+      n0v: 'nov', hov: 'nov', mov: 'nov',
+      d3c: 'dec', bec: 'dec', oec: 'dec',
+    };
     return fixes[clean] || clean;
   }
 
@@ -1728,14 +1741,22 @@
 
     // Best-effort clean product name line
     const skipLineRe = /\b(exp|expiry|pkd|mfd|mfg|packed|best before|best if used|best used|use by|use before|sell by|consume before|valid|mrp|m\.r\.p|incl\.?\s*of|taxes|batch|lot|fssai|lic|net\s*wt|weight|ingredients|marketed|manufactured|customer|toll\s*free|email|www\.|http|instagram|whatsapp|facebook|youtube|snapchat|screenshot)\b/i;
-    const dateLikeLineRe = /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2}\s+\d{2,4}$/i;
+    const isOcrDateLine = (lineStr) => {
+      const m = lineStr.match(/^([A-Za-z0-9]{3,9})\s+\d{1,2}\s+\d{2,4}\b/i);
+      if (!m) return false;
+      const mon = normalizeOcrMonthName(m[1]);
+      return /^(?:jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)$/.test(mon);
+    };
     const lines = text
       .split('\n')
       .map((l) => l.replace(/[^\w\s&().,/-]/g, ' ').replace(/\s+/g, ' ').trim())
       .filter((l) => l.length >= 3 && l.length <= 65 && /[A-Za-z]{3,}/.test(l));
     for (const line of lines) {
-      if (skipLineRe.test(line) || dateLikeLineRe.test(line)) continue;
+      if (skipLineRe.test(line) || isOcrDateLine(line)) continue;
       if (/^\d[\d\s./:-]*$/.test(line)) continue;
+      const letterCount = (line.match(/[A-Za-z]/g) || []).length;
+      const digitCount = (line.match(/\d/g) || []).length;
+      if (letterCount <= digitCount || !/\b[A-Za-z]{3,}\b/.test(line)) continue;
       out.name = line;
       break;
     }
@@ -1743,12 +1764,13 @@
     return out;
   }
 
-  async function preprocessImageForOcr(file, dotMatrixMode = false) {
+  async function preprocessImageForOcr(file, softDotBridge = true) {
     try {
       const bitmap = await createImageBitmap(file);
-      const maxDim = 1500;
-      const minScale = dotMatrixMode && Math.max(bitmap.width, bitmap.height) < 1000 ? 1100 / Math.max(bitmap.width, bitmap.height) : 1;
-      const scale = Math.min(maxDim / Math.max(bitmap.width, bitmap.height), Math.max(1, minScale));
+      const maxDim = 1600;
+      const targetMin = 1100;
+      const baseMax = Math.max(bitmap.width, bitmap.height);
+      const scale = baseMax < targetMin ? Math.min(maxDim / baseMax, targetMin / baseMax) : Math.min(1, maxDim / baseMax);
       const w = Math.max(1, Math.round(bitmap.width * scale));
       const h = Math.max(1, Math.round(bitmap.height * scale));
       const canvas = document.createElement('canvas');
@@ -1759,44 +1781,39 @@
       const imgData = ctx.getImageData(0, 0, w, h);
       const d = imgData.data;
 
-      if (!dotMatrixMode) {
-        for (let i = 0; i < d.length; i += 4) {
-          const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-          const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.55 + 128));
-          d[i] = boosted;
-          d[i + 1] = boosted;
-          d[i + 2] = boosted;
-        }
-        ctx.putImageData(imgData, 0, 0);
-      } else {
-        // Connect inkjet dot-matrix characters via 3x3 dark-pixel dilation + adaptive contrast
-        const grayBuf = new Uint8Array(w * h);
-        for (let idx = 0, p = 0; idx < grayBuf.length; idx++, p += 4) {
-          grayBuf[idx] = Math.round(0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]);
-        }
+      const grayBuf = new Uint8Array(w * h);
+      for (let idx = 0, p = 0; idx < grayBuf.length; idx++, p += 4) {
+        grayBuf[idx] = Math.round(0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]);
+      }
+
+      if (softDotBridge) {
+        // Gentle 3x3 Gaussian dot-bridge [1,2,1 / 2,4,2 / 1,2,1] + contrast preserves shapes like "A" and "6" on dot-matrix prints
         for (let y = 0; y < h; y++) {
+          const ym = Math.max(0, y - 1);
+          const yp = Math.min(h - 1, y + 1);
           for (let x = 0; x < w; x++) {
-            let minVal = 255;
-            const y0 = Math.max(0, y - 1);
-            const y1 = Math.min(h - 1, y + 1);
-            const x0 = Math.max(0, x - 1);
-            const x1 = Math.min(w - 1, x + 1);
-            for (let ny = y0; ny <= y1; ny++) {
-              const row = ny * w;
-              for (let nx = x0; nx <= x1; nx++) {
-                const v = grayBuf[row + nx];
-                if (v < minVal) minVal = v;
-              }
-            }
-            const stretched = Math.max(0, Math.min(255, Math.round((minVal - 128) * 1.45 + 128)));
+            const xm = Math.max(0, x - 1);
+            const xp = Math.min(w - 1, x + 1);
+            const weighted =
+              (grayBuf[ym * w + xm] + 2 * grayBuf[ym * w + x] + grayBuf[ym * w + xp] +
+               2 * grayBuf[y * w + xm] + 4 * grayBuf[y * w + x] + 2 * grayBuf[y * w + xp] +
+               grayBuf[yp * w + xm] + 2 * grayBuf[yp * w + x] + grayBuf[yp * w + xp]) >> 4;
+            const boosted = Math.max(0, Math.min(255, Math.round((weighted - 128) * 1.65 + 128)));
             const p = (y * w + x) * 4;
-            d[p] = stretched;
-            d[p + 1] = stretched;
-            d[p + 2] = stretched;
+            d[p] = boosted;
+            d[p + 1] = boosted;
+            d[p + 2] = boosted;
           }
         }
-        ctx.putImageData(imgData, 0, 0);
+      } else {
+        for (let idx = 0, p = 0; idx < grayBuf.length; idx++, p += 4) {
+          const boosted = Math.max(0, Math.min(255, Math.round((grayBuf[idx] - 128) * 1.5 + 128)));
+          d[p] = boosted;
+          d[p + 1] = boosted;
+          d[p + 2] = boosted;
+        }
       }
+      ctx.putImageData(imgData, 0, 0);
       return await new Promise((resolve) => canvas.toBlob((b) => resolve(b || file), 'image/jpeg', 0.94));
     } catch {
       return file;
@@ -1807,7 +1824,8 @@
     await loadTesseractScript();
     if (!window.Tesseract) throw new Error('Text reader unavailable');
 
-    const prepared1 = await preprocessImageForOcr(file, false);
+    // Pass 1: Soft dot-bridge grayscale (handles both crisp labels and dot-matrix stamps without mangling digits)
+    const prepared1 = await preprocessImageForOcr(file, true);
     const res1 = await window.Tesseract.recognize(prepared1, 'eng', {
       logger: (m) => {
         if (onProgress && m?.status) {
@@ -1822,15 +1840,14 @@
       return { rawText: raw1, parsed: parsed1 };
     }
 
-    // Pass 2: Connect dot-matrix inkjet dots for hard stamps like "AUG 28 26"
-    if (onProgress) onProgress('Enhancing dot-matrix print (Pass 2)...');
-    const prepared2 = await preprocessImageForOcr(file, true);
+    // Pass 2: Sharp grayscale fallback
+    if (onProgress) onProgress('Re-checking label contrast (Pass 2)...');
+    const prepared2 = await preprocessImageForOcr(file, false);
     const res2 = await window.Tesseract.recognize(prepared2, 'eng', {
-      tessedit_pageseg_mode: '11',
       logger: (m) => {
         if (onProgress && m?.status === 'recognizing text') {
           const pct = typeof m.progress === 'number' ? ` (${Math.round(m.progress * 100)}%)` : '';
-          onProgress(`Re-reading dot-matrix print${pct}...`);
+          onProgress(`Re-reading label${pct}...`);
         }
       },
     });
