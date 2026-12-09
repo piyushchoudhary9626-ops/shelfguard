@@ -1658,6 +1658,31 @@
       }
     }
 
+    // 8-digit compact DDMMYYYY e.g. 23022027
+    const dmyCompact8 = dotted.match(/^(\d{2})(\d{2})((?:19|20)\d{2})$/);
+    if (dmyCompact8) {
+      const iso8 = makeIsoDate(Number(dmyCompact8[3]), Number(dmyCompact8[2]), Number(dmyCompact8[1]));
+      if (iso8) return iso8;
+    }
+
+    // 6-digit compact DDMMYY (230217 -> 2017-02-23) or YYMMDD (270223 -> 2027-02-23)
+    const compact6 = dotted.match(/^(\d{2})(\d{2})(\d{2})$/);
+    if (compact6) {
+      const a = Number(compact6[1]);
+      const b = Number(compact6[2]);
+      const c = Number(compact6[3]);
+      const dmyIso = makeIsoDate(2000 + c, b, a);
+      const ymdIso = makeIsoDate(2000 + a, b, c);
+      if (dmyIso && ymdIso) {
+        const dmyYr = 2000 + c;
+        const ymdYr = 2000 + a;
+        if (dmyYr >= 2024 && ymdYr < 2024) return dmyIso;
+        if (ymdYr >= 2024 && dmyYr < 2024) return ymdIso;
+        return dmyIso;
+      }
+      return dmyIso || ymdIso || '';
+    }
+
     return '';
   }
 
@@ -1673,18 +1698,38 @@
     const textNoTimes = text.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ');
 
     // Order matters: Month Day Year MUST come before Month Year so "AUG 28 26" is not misread as "AUG 2028"
-    const DATE_PAT = '(\\d{4}[-\\/.]\\d{1,2}[-\\/.]\\d{1,2}|\\d{1,2}[-\\/.]\\d{1,2}[-\\/.]\\d{2,4}|[A-Za-z0-9]{3,9}[,\\s.\\/-]+[0-9OoB]{1,2}(?:st|nd|rd|th)?[,\\s.\\/-]+[0-9OoB]{2,4}|\\d{1,2}[-\\s]+[A-Za-z0-9]{3,9}[-\\s]+\\d{2,4}|[A-Za-z0-9]{3,9}[-\\s\\/]+\\d{2,4}|\\d{1,2}[-\\/.]\\d{2,4})';
+    // Month token must contain letters (never match pure 6-digit numbers like "230217")
+    const MON_PAT = '(?:[A-Za-z][A-Za-z0-9]{2,8}|[0145][A-Za-z]{2,8})';
+    const DATE_PAT = `(\\d{4}[-\\/.]\\d{1,2}[-\\/.]\\d{1,2}|\\d{1,2}[-\\/.]\\d{1,2}[-\\/.]\\d{2,4}|${MON_PAT}[,\\s.\\/-]+[0-9OoB]{1,2}(?:st|nd|rd|th)?[,\\s.\\/-]+[0-9OoB]{2,4}|\\d{1,2}[-\\s]+${MON_PAT}[-\\s]+\\d{2,4}|${MON_PAT}[-\\s\\/]+\\d{2,4}|\\d{1,2}[-\\/.]\\d{2,4}|\\b\\d{8}\\b|\\b\\d{6}\\b)`;
 
-    const mfgRe = new RegExp(`(?:pkd|mfd|mfg|packed(?:\\s*on)?|dom|m\\.?\\s*f\\.?\\s*g\\.?)\\s*(?:date)?\\s*[:=\\-\\.\\n]*\\s*${DATE_PAT}`, 'i');
+    const mfgRe = new RegExp(`(?:pkd|pfd|mfd|mfg|packed(?:\\s*on)?|dom|m\\.?\\s*f\\.?\\s*g\\.?)\\s*(?:date)?\\s*[:=\\-\\.\\n]*\\s*${DATE_PAT}`, 'i');
     const mfgMatch = textNoTimes.match(mfgRe);
     if (mfgMatch) {
       out.mfgDate = normalizeOcrDateCandidate(mfgMatch[1]);
     }
 
-    const expRe = new RegExp(`(?:exp(?:iry)?(?:\\s*date)?|best\\s*if\\s*used\\s*by|best\\s*used\\s*by|best\\s*by|use\\s*(?:by|before)|sell\\s*by|consume\\s*before|valid\\s*(?:up\\s*to|till)|best\\s*before(?:\\s*date)?|b\\.?\\s*b\\.?\\s*d?|u\\.?\\s*b\\.?\\s*d?)\\s*[:=\\-\\.\\n]*\\s*${DATE_PAT}`, 'i');
+    const expRe = new RegExp(`(?:exp(?:iry)?(?:\\s*date)?|best\\s*if\\s*used\\s*by|best\\s*used\\s*by|best\\s*before\\s*end|best\\s*by|use\\s*(?:by|before)|sell\\s*by|consume\\s*before|valid\\s*(?:up\\s*to|till)|best\\s*before(?:\\s*date)?|bbf|bbe|b\\.?\\s*b\\.?\\s*d?|u\\.?\\s*b\\.?\\s*d?)\\s*[:=\\-\\.\\n]*\\s*${DATE_PAT}`, 'i');
     const expMatch = textNoTimes.match(expRe);
     if (expMatch) {
       out.expiryDate = normalizeOcrDateCandidate(expMatch[1]);
+    }
+
+    // Disambiguate paired 6-digit compact dates (e.g. MFD 230816 + BBF 230217 -> DDMMYY gives 2016-08-23 < 2017-02-23)
+    if (mfgMatch && expMatch && /^\d{6}$/.test(mfgMatch[1]) && /^\d{6}$/.test(expMatch[1])) {
+      const m1 = mfgMatch[1], e1 = expMatch[1];
+      const dmyM = makeIsoDate(2000 + Number(m1.slice(4, 6)), Number(m1.slice(2, 4)), Number(m1.slice(0, 2)));
+      const dmyE = makeIsoDate(2000 + Number(e1.slice(4, 6)), Number(e1.slice(2, 4)), Number(e1.slice(0, 2)));
+      const ymdM = makeIsoDate(2000 + Number(m1.slice(0, 2)), Number(m1.slice(2, 4)), Number(m1.slice(4, 6)));
+      const ymdE = makeIsoDate(2000 + Number(e1.slice(0, 2)), Number(e1.slice(2, 4)), Number(e1.slice(4, 6)));
+      const ymdValid = Boolean(ymdM && ymdE && ymdE >= ymdM);
+      const dmyValid = Boolean(dmyM && dmyE && dmyE >= dmyM);
+      if (dmyValid && (!ymdValid || Number(dmyE.slice(0, 4)) >= 2024 || Number(ymdE.slice(0, 4)) < 2024)) {
+        out.mfgDate = dmyM;
+        out.expiryDate = dmyE;
+      } else if (ymdValid) {
+        out.mfgDate = ymdM;
+        out.expiryDate = ymdE;
+      }
     }
 
     // "Best before 6 months from packaging / MFG" calculation
@@ -1740,7 +1785,7 @@
     }
 
     // Best-effort clean product name line
-    const skipLineRe = /\b(exp|expiry|pkd|mfd|mfg|packed|best\s*before|best\s*if\s*use[dp]?|best\s*used|use\s*by|use\s*before|sell\s*by|consume\s*before|valid|mrp|m\.r\.p|incl\.?\s*of|taxes|batch|lot|fssai|lic|net\s*wt|weight|ingredients|marketed|manufactured|customer|toll\s*free|email|www\.|http|instagram|whatsapp|facebook|youtube|snapchat|screenshot)\b/i;
+    const skipLineRe = /\b(exp|expiry|pkd|pfd|mfd|mfg|dom|packed|bbf|bbe|best\s*before|best\s*if\s*use[dp]?|best\s*used|use\s*by|use\s*before|sell\s*by|consume\s*before|valid|mrp|m\.r\.p|incl\.?\s*of|taxes|batch|lot|fssai|lic|net\s*wt|weight|ingredients|marketed|manufactured|customer|toll\s*free|email|www\.|http|instagram|whatsapp|facebook|youtube|snapchat|screenshot)\b/i;
     const isOcrDateLine = (lineStr) => {
       const m = lineStr.match(/^([A-Za-z0-9]{3,9})\s+\d{1,2}\s+\d{2,4}\b/i);
       if (!m) return false;
@@ -1866,8 +1911,8 @@
     }
 
     const bestExpiry =
-      pass2.parsed.expiryDate ||
       pass1.parsed.expiryDate ||
+      pass2.parsed.expiryDate ||
       pass3?.parsed?.expiryDate ||
       '';
 
