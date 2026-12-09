@@ -2221,3 +2221,43 @@ body {
     border: 2px solid #000;
   }
 }
+
+/* ---------- iOS / iPhone Standalone & Notch Polish ---------- */
+html,
+body {
+  overscroll-behavior-y: contain;
+}
+
+.auth-screen {
+  min-height: 100dvh;
+  padding-top: max(18px, env(safe-area-inset-top));
+  padding-bottom: max(18px, env(safe-area-inset-bottom));
+}
+
+.topbar {
+  padding-top: max(10px, env(safe-area-inset-top));
+}
+
+.app-drawer {
+  padding-top: max(14px, env(safe-area-inset-top));
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+}
+
+.modal-card {
+  max-height: 92dvh;
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+.scanner-controls {
+  flex-wrap: wrap;
+}
+
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 720px) {
+    input,
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
+}

@@ -965,6 +965,10 @@
     $('expiryScanHint').textContent =
       prefill?.manualExpiryText || "Barcodes don't include expiry dates — please enter the date printed on the pack.";
     $('expiryScanHint').classList.toggle('hidden', !showBarcodeHint);
+    if ($('formOcrStatus')) {
+      $('formOcrStatus').textContent = '';
+      $('formOcrStatus').classList.add('hidden');
+    }
     $('fieldQty').value = prefill?.qty || 1;
     $('fieldPrice').value = prefill?.price ?? '';
     $('fieldRemindDays').value = prefill?.remindDays ?? acct.defaultReminderDays ?? 3;
@@ -1517,7 +1521,7 @@
         handleDecodedPayload(decoded);
         return;
       } catch {
-        statusEl.textContent = 'No readable QR/barcode found in that image. Please try a clearer photo.';
+        // Fallback below to BarcodeDetector or Pack Label OCR
       }
     }
     if ('BarcodeDetector' in window) {
@@ -1530,10 +1534,288 @@
           return;
         }
       } catch {
-        // fall through
+        // fall through to Pack Label OCR
       }
     }
-    statusEl.textContent = 'Could not decode image in this browser. Try a clearer photo or enter barcode manually.';
+    statusEl.textContent = 'No QR/barcode found in image — reading printed pack text (Expiry/MRP)...';
+    await handlePackPhotoScan(file, 'scanner');
+  }
+
+  // ---------- Packet Photo Text Reader (OCR) ----------
+  let tesseractScriptPromise = null;
+
+  function loadTesseractScript() {
+    if (window.Tesseract) return Promise.resolve();
+    if (tesseractScriptPromise) return tesseractScriptPromise;
+    tesseractScriptPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => {
+        tesseractScriptPromise = null;
+        reject(new Error('Could not load OCR text reader library (check internet connection)'));
+      };
+      document.head.appendChild(s);
+    });
+    return tesseractScriptPromise;
+  }
+
+  function addMonthsToIsoDate(isoDate, monthsToAdd) {
+    const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    const yr = Number(m[1]);
+    const mo = Number(m[2]) - 1 + Number(monthsToAdd || 0);
+    const day = Number(m[3]);
+    const targetYear = yr + Math.floor(mo / 12);
+    const targetMonth = ((mo % 12) + 12) % 12 + 1;
+    const maxDay = new Date(targetYear, targetMonth, 0).getDate();
+    return makeIsoDate(targetYear, targetMonth, Math.min(day, maxDay));
+  }
+
+  function addDaysToIsoDate(isoDate, daysToAdd) {
+    const dt = parseLocalDate(isoDate);
+    if (!dt || Number.isNaN(dt.getTime())) return '';
+    return formatDateInput(addDays(dt, Number(daysToAdd || 0)));
+  }
+
+  function normalizeOcrDateCandidate(raw) {
+    let s = String(raw || '').trim();
+    if (!s) return '';
+    s = s.replace(/(?<=\d)[Oo]|[Oo](?=\d)/g, '0');
+    // Normalize dots/spaces around separators inside numeric dates e.g. 20.12.2026 -> 20/12/2026
+    const dotted = s.replace(/\s+/g, ' ').replace(/(\d)\.(\d)/g, '$1/$2');
+    const base = normalizeImportedDate(dotted);
+    if (base) return base;
+
+    const MONTHS = {
+      jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3,
+      apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7,
+      aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10,
+      nov: 11, november: 11, dec: 12, december: 12,
+    };
+
+    // MMM-YY or MMM YY (e.g. DEC 26, DEC-26)
+    const monYy = dotted.match(/^([A-Za-z]{3,9})[-\s\/]+(\d{2})$/);
+    if (monYy) {
+      const mo = MONTHS[monYy[1].toLowerCase()];
+      const yr = 2000 + Number(monYy[2]);
+      if (mo && yr >= 2020 && yr <= 2045) {
+        return makeIsoDate(yr, mo, new Date(yr, mo, 0).getDate());
+      }
+    }
+
+    // MM/YY (e.g. 12/26, 08/27) -> last day of that month
+    const mmYy = dotted.match(/^(\d{1,2})[-\/](\d{2})$/);
+    if (mmYy) {
+      const mo = Number(mmYy[1]);
+      const yy = Number(mmYy[2]);
+      if (mo >= 1 && mo <= 12 && yy >= 20 && yy <= 45) {
+        const yr = 2000 + yy;
+        return makeIsoDate(yr, mo, new Date(yr, mo, 0).getDate());
+      }
+    }
+
+    return '';
+  }
+
+  function parsePackLabelOcrText(rawText) {
+    const cleanedRaw = String(rawText || '').replace(/\r/g, '\n');
+    const text = cleanedRaw
+      .replace(/\b([A-Za-z]{3,9}[-\s\/]+)([0-9Oo]{2,4})\b/g, (_, mon, yr) => `${mon}${yr.replace(/[Oo]/g, '0')}`)
+      .replace(/\b([0-9Oo]{1,4}[-\/.][0-9Oo]{1,2}(?:[-\/.][0-9Oo]{2,4})?)\b/g, (tok) => (/\d/.test(tok) ? tok.replace(/[Oo]/g, '0') : tok));
+    const out = { name: '', expiryDate: '', mfgDate: '', price: '', batch: '' };
+    if (!text.trim()) return out;
+
+    const DATE_PAT = '(\\d{4}[-\\/.]\\d{1,2}[-\\/.]\\d{1,2}|\\d{1,2}[-\\/.]\\d{1,2}[-\\/.]\\d{2,4}|\\d{1,2}[-\\/.]\\d{2,4}|\\d{1,2}[-\\s]+[A-Za-z]{3,9}[-\\s]+\\d{2,4}|[A-Za-z]{3,9}[-\\s\\/]+\\d{2,4})';
+
+    const mfgRe = new RegExp(`(?:pkd|mfd|mfg|packed(?:\\s*on)?|dom|m\\.?\\s*f\\.?\\s*g\\.?)\\s*(?:date)?\\s*[:=\\-\\.]*\\s*${DATE_PAT}`, 'i');
+    const mfgMatch = text.match(mfgRe);
+    if (mfgMatch) {
+      out.mfgDate = normalizeOcrDateCandidate(mfgMatch[1]);
+    }
+
+    const expRe = new RegExp(`(?:exp(?:iry)?(?:\\s*date)?|use\\s*by|valid\\s*(?:upto|till)|best\\s*before(?:\\s*date)?|b\\.?\\s*b\\.?)\\s*[:=\\-\\.]*\\s*${DATE_PAT}`, 'i');
+    const expMatch = text.match(expRe);
+    if (expMatch) {
+      out.expiryDate = normalizeOcrDateCandidate(expMatch[1]);
+    }
+
+    // "Best before 6 months from packaging / MFG" calculation
+    if (!out.expiryDate && out.mfgDate) {
+      const durMatch = text.match(/(?:best\s*before|use\s*within|consume\s*within|shelf\s*life)[^.\n]{0,36}?\b(\d{1,3})\s*(months?|mths?|mos?|years?|yrs?|days?)\b/i);
+      if (durMatch) {
+        const num = Number(durMatch[1]);
+        const unit = durMatch[2].toLowerCase();
+        if (unit.startsWith('y') && num > 0 && num <= 10) {
+          out.expiryDate = addMonthsToIsoDate(out.mfgDate, num * 12);
+        } else if (unit.startsWith('m') && num > 0 && num <= 120) {
+          out.expiryDate = addMonthsToIsoDate(out.mfgDate, num);
+        } else if (unit.startsWith('d') && num > 0 && num <= 3650) {
+          out.expiryDate = addDaysToIsoDate(out.mfgDate, num);
+        }
+      }
+    }
+
+    // Fallback unlabeled date heuristic (pick latest plausible date not equal to mfgDate)
+    if (!out.expiryDate) {
+      const allRe = new RegExp(DATE_PAT, 'gi');
+      const candidates = [];
+      let m;
+      while ((m = allRe.exec(text)) !== null) {
+        const iso = normalizeOcrDateCandidate(m[1]);
+        if (!iso) continue;
+        const yr = Number(iso.slice(0, 4));
+        if (yr < 2024 || yr > 2040) continue;
+        if (out.mfgDate && iso === out.mfgDate) continue;
+        candidates.push(iso);
+      }
+      if (candidates.length > 0) {
+        candidates.sort();
+        out.expiryDate = candidates[candidates.length - 1];
+      }
+    }
+
+    // MRP / Price (handles "MRP (Incl. of all taxes) ₹ 45.00")
+    const mrpMatch =
+      text.match(/(?:m\.?\s*r\.?\s*p\.?|max\.?\s*retail\s*price)\s*(?:\([^)]{0,40}\))?\s*[:=\-]?\s*(?:rs\.?|inr|₹)?\s*(\d{1,5}(?:\.\d{1,2})?)/i) ||
+      text.match(/(?:₹|rs\.?|inr)\s*(\d{1,5}(?:\.\d{1,2})?)/i);
+    if (mrpMatch) {
+      const n = Number(mrpMatch[1]);
+      if (Number.isFinite(n) && n > 0 && n < 100000) {
+        out.price = Math.round(n * 100) / 100;
+      }
+    }
+
+    // Batch / Lot No
+    const batchMatch = text.match(/(?:batch\s*(?:no\.?)?|b\.?\s*no\.?|lot\s*(?:no\.?)?|l\.?\s*no\.?)\s*[:=\-]?\s*([A-Za-z0-9/_-]{2,20})/i);
+    if (batchMatch) {
+      out.batch = batchMatch[1].trim();
+    }
+
+    // Best-effort clean product name line
+    const skipLineRe = /\b(exp|expiry|pkd|mfd|mfg|packed|best before|use by|valid|mrp|m\.r\.p|incl\.?\s*of|taxes|batch|lot|fssai|lic|net\s*wt|weight|ingredients|marketed|manufactured|customer|toll\s*free|email|www\.|http)/i;
+    const lines = text
+      .split('\n')
+      .map((l) => l.replace(/[^\w\s&().,/-]/g, ' ').replace(/\s+/g, ' ').trim())
+      .filter((l) => l.length >= 3 && l.length <= 65 && /[A-Za-z]{3,}/.test(l));
+    for (const line of lines) {
+      if (skipLineRe.test(line)) continue;
+      if (/^\d[\d\s./-]*$/.test(line)) continue;
+      out.name = line;
+      break;
+    }
+
+    return out;
+  }
+
+  async function preprocessImageForOcr(file) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const maxDim = 1400;
+      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
+      // Grayscale + contrast boost makes dot-matrix EXP / MRP print much clearer
+      for (let i = 0; i < d.length; i += 4) {
+        const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.45 + 128));
+        d[i] = boosted;
+        d[i + 1] = boosted;
+        d[i + 2] = boosted;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return await new Promise((resolve) => canvas.toBlob((b) => resolve(b || file), 'image/jpeg', 0.92));
+    } catch {
+      return file;
+    }
+  }
+
+  async function runPackPhotoOcr(file, onProgress) {
+    await loadTesseractScript();
+    if (!window.Tesseract) throw new Error('Text reader unavailable');
+    const prepared = await preprocessImageForOcr(file);
+    const res = await window.Tesseract.recognize(prepared, 'eng', {
+      logger: (m) => {
+        if (onProgress && m?.status) {
+          const pct = typeof m.progress === 'number' ? ` (${Math.round(m.progress * 100)}%)` : '';
+          onProgress(`${m.status === 'recognizing text' ? 'Reading printed text' : 'Preparing reader'}${pct}...`);
+        }
+      },
+    });
+    const rawText = res?.data?.text || '';
+    return { rawText, parsed: parsePackLabelOcrText(rawText) };
+  }
+
+  async function handlePackPhotoScan(file, source = 'scanner') {
+    if (!file) return;
+    const statusEl = source === 'form' ? $('formOcrStatus') : $('scanStatus');
+    const setStatus = (msg) => {
+      if (!statusEl) return;
+      statusEl.textContent = msg;
+      statusEl.classList.remove('hidden');
+    };
+
+    try {
+      setStatus('Loading text scanner...');
+      const { parsed } = await runPackPhotoOcr(file, setStatus);
+      const foundParts = [];
+      if (parsed.expiryDate) foundParts.push(`Expiry ${parsed.expiryDate}`);
+      if (parsed.price !== '') foundParts.push(`MRP ₹${parsed.price}`);
+      if (parsed.batch) foundParts.push(`Batch ${parsed.batch}`);
+      if (parsed.name && (source === 'scanner' || !$('fieldName').value.trim())) {
+        foundParts.push(`Name "${parsed.name}"`);
+      }
+
+      if (source === 'form') {
+        if (parsed.expiryDate) $('fieldExpiry').value = parsed.expiryDate;
+        if (parsed.price !== '' && !$('fieldPrice').value) $('fieldPrice').value = parsed.price;
+        if (parsed.batch && !$('fieldBatch').value) $('fieldBatch').value = parsed.batch;
+        if (parsed.name && !$('fieldName').value.trim()) $('fieldName').value = parsed.name;
+
+        if (foundParts.length > 0) {
+          setStatus(`Detected: ${foundParts.join(' • ')}`);
+          showToast(`Read from photo: ${foundParts.join(', ')}`);
+        } else {
+          setStatus('Could not read EXP/MRP clearly. Try a sharper close-up photo in bright light.');
+          showToast('No clear Expiry/MRP printed text detected — try a closer photo.');
+        }
+        return;
+      }
+
+      stopCamera();
+      closeModal('scannerModal');
+      const hint =
+        foundParts.length > 0
+          ? `Read from pack photo: ${foundParts.join(' • ')}. Verify details before saving.`
+          : 'Could not clearly read printed Expiry/MRP from that photo. Enter details manually or try a clearer close-up.';
+
+      openItemModal({
+        name: parsed.name || '',
+        expiryDate: parsed.expiryDate || '',
+        fromScanExpiry: Boolean(parsed.expiryDate),
+        needsManualExpiry: !parsed.expiryDate,
+        manualExpiryText: hint,
+        price: parsed.price,
+        batch: parsed.batch || '',
+        qty: 1,
+      });
+      showToast(
+        foundParts.length > 0
+          ? `Photo scanned: ${foundParts.join(', ')}`
+          : 'Photo checked — please verify or enter item details.'
+      );
+    } catch (err) {
+      setStatus(err?.message || 'Could not read packet photo. Check internet or try a clearer photo.');
+      showToast('Packet text scan failed — check connection or try another photo.');
+    }
   }
 
   // ---------- Automatic Notifications Engine ----------
@@ -3926,6 +4208,20 @@
       e.target.value = '';
       scanUploadedImage(f);
     });
+    if ($('packPhotoInput')) {
+      $('packPhotoInput').addEventListener('change', (e) => {
+        const f = e.target.files[0];
+        e.target.value = '';
+        handlePackPhotoScan(f, 'scanner');
+      });
+    }
+    if ($('formPackPhotoInput')) {
+      $('formPackPhotoInput').addEventListener('change', (e) => {
+        const f = e.target.files[0];
+        e.target.value = '';
+        handlePackPhotoScan(f, 'form');
+      });
+    }
     $('btnUseCode').addEventListener('click', () => handleDecodedPayload($('manualCodeInput').value));
     // Quick Date Chips
     document.querySelectorAll('[data-days]').forEach((chip) => {

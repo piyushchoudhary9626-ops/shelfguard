@@ -4,11 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0f766e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ShelfGuard" />
   <title>ShelfGuard — Smart Expiry Reminder</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -430,20 +434,24 @@
         <div class="scanner-box">
           <div id="qrReader" class="qr-reader">
             <div id="html5QrMount" class="hidden" style="width:100%;"></div>
-            <video id="cameraVideo" playsinline muted class="hidden"></video>
+            <video id="cameraVideo" playsinline autoplay muted class="hidden"></video>
             <div id="scannerPlaceholder" class="scanner-placeholder">
-              <p>Click "Start Camera" below to scan a QR code or product barcode, or upload an image.</p>
+              <p>Click "Start Camera" to scan a QR/barcode, upload a QR photo, or read printed Expiry/MRP text from a packet photo.</p>
             </div>
           </div>
           <div class="scanner-controls">
             <button type="button" class="btn btn-primary" id="btnStartCamera">🎥 Start Camera</button>
             <button type="button" class="btn btn-outline hidden" id="btnStopCamera">⏹ Stop Camera</button>
             <label class="btn btn-outline file-label">
-              🖼️ Upload QR Image
+              🖼️ Upload QR / Photo
               <input type="file" id="qrImageInput" accept="image/*" hidden />
             </label>
+            <label class="btn btn-secondary file-label">
+              📄 Read Pack Label (OCR)
+              <input type="file" id="packPhotoInput" accept="image/*" hidden />
+            </label>
           </div>
-          <p class="scan-status" id="scanStatus">Ready to scan a QR code or product barcode.</p>
+          <p class="scan-status" id="scanStatus">Ready to scan a QR, barcode, or printed packet label.</p>
         </div>
 
         <div class="manual-code-row">
@@ -495,6 +503,13 @@
           <label for="fieldExpiry">Expiry Date *</label>
           <input type="date" id="fieldExpiry" required />
           <small class="field-hint hidden" id="expiryScanHint">Barcodes don't include expiry dates — please enter the date printed on the pack.</small>
+          <div style="margin-top:6px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <label class="btn btn-outline btn-sm file-label" title="Upload or take a photo of printed EXP/MFG/MRP on packet">
+              📄 Read Expiry / MRP Photo
+              <input type="file" id="formPackPhotoInput" accept="image/*" hidden />
+            </label>
+            <small class="muted-note hidden" id="formOcrStatus" style="margin:0;"></small>
+          </div>
         </div>
 
         <div class="form-group full">
