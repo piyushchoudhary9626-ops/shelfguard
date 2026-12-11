@@ -1794,7 +1794,7 @@
     };
     const lines = text
       .split('\n')
-      .map((l) => l.replace(/[^\w\s&().,/-]/g, ' ').replace(/\s+/g, ' ').trim())
+      .map((l) => l.replace(/[^\w\s&().,/-]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[\W_]+|[\W_]+$/g, ''))
       .filter((l) => l.length >= 3 && l.length <= 65 && /[A-Za-z]{3,}/.test(l));
     for (const line of lines) {
       if (skipLineRe.test(line) || isOcrDateLine(line)) continue;
@@ -1809,10 +1809,44 @@
     return out;
   }
 
+  function applyBradleyThreshold(grayBuf, w, h, sRatio = 1 / 16, t = 0.12) {
+    const integral = new Uint32Array(w * h);
+    for (let x = 0; x < w; x++) {
+      let colSum = 0;
+      for (let y = 0; y < h; y++) {
+        colSum += grayBuf[y * w + x];
+        integral[y * w + x] = (x > 0 ? integral[y * w + x - 1] : 0) + colSum;
+      }
+    }
+    const radius = Math.max(8, Math.round(Math.max(w, h) * sRatio * 0.5));
+    const out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const y1 = Math.max(0, y - radius);
+      const y2 = Math.min(h - 1, y + radius);
+      for (let x = 0; x < w; x++) {
+        const x1 = Math.max(0, x - radius);
+        const x2 = Math.min(w - 1, x + radius);
+        const count = (x2 - x1 + 1) * (y2 - y1 + 1);
+        const sum =
+          integral[y2 * w + x2] -
+          (y1 > 0 ? integral[(y1 - 1) * w + x2] : 0) -
+          (x1 > 0 ? integral[y2 * w + x1 - 1] : 0) +
+          (x1 > 0 && y1 > 0 ? integral[(y1 - 1) * w + x1 - 1] : 0);
+        out[y * w + x] = grayBuf[y * w + x] * count <= sum * (1 - t) ? 0 : 255;
+      }
+    }
+    return out;
+  }
+
   async function preprocessImageForOcr(file, options = {}) {
-    const { centerCrop = false, angleDeg = 0 } = options;
+    const { centerCrop = false, angleDeg = 0, adaptive = false } = options;
     try {
       const bitmap = await createImageBitmap(file);
+      // Use unmodified original file for Pass 1 when reasonable size (avoids canvas distortion)
+      if (!centerCrop && !angleDeg && !adaptive && Math.max(bitmap.width, bitmap.height) <= 2000) {
+        return file;
+      }
+
       const isWideStrip = bitmap.width > bitmap.height * 1.8;
       const doCrop = centerCrop && !isWideStrip;
       const sx = doCrop ? Math.round(bitmap.width * 0.14) : 0;
@@ -1820,14 +1854,11 @@
       const sw = doCrop ? Math.max(1, Math.round(bitmap.width * 0.72)) : bitmap.width;
       const sh = doCrop ? Math.max(1, Math.round(bitmap.height * 0.68)) : bitmap.height;
 
-      // Avoid blurry bilinear upscaling on crisp 650-1500px labels; upscale only small crops (<650px)
       const maxDim = 1500;
       let scale = 1;
       if (sw > maxDim || sh > maxDim) {
         scale = Math.min(maxDim / sw, maxDim / sh);
-      } else if (sw < 650 && !doCrop) {
-        scale = Math.min(1200 / sw, maxDim / Math.max(sw, sh));
-      } else if (doCrop) {
+      } else if (sw < 1100 && (adaptive || doCrop)) {
         scale = Math.min(1400 / sw, maxDim / Math.max(sw, sh));
       }
 
@@ -1841,7 +1872,7 @@
       canvas.width = cw;
       canvas.height = ch;
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#f2f2f2';
+      ctx.fillStyle = '#f5f5f5';
       ctx.fillRect(0, 0, cw, ch);
 
       if (angleDeg) {
@@ -1854,14 +1885,18 @@
         ctx.drawImage(bitmap, sx, sy, sw, sh, pad, pad, w, h);
       }
 
-      // Pure lossless grayscale preserves faint 1px dot-matrix ink dots without JPEG artifacts or white washout
       const imgData = ctx.getImageData(0, 0, cw, ch);
       const d = imgData.data;
-      for (let i = 0; i < d.length; i += 4) {
-        const gray = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-        d[i] = gray;
-        d[i + 1] = gray;
-        d[i + 2] = gray;
+      const grayBuf = new Uint8Array(cw * ch);
+      for (let idx = 0, p = 0; idx < grayBuf.length; idx++, p += 4) {
+        grayBuf[idx] = Math.round(0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]);
+      }
+      const finalGray = adaptive ? applyBradleyThreshold(grayBuf, cw, ch, 1 / 16, 0.12) : grayBuf;
+      for (let idx = 0, p = 0; idx < finalGray.length; idx++, p += 4) {
+        const v = finalGray[idx];
+        d[p] = v;
+        d[p + 1] = v;
+        d[p + 2] = v;
       }
       ctx.putImageData(imgData, 0, 0);
       return await new Promise((resolve) => canvas.toBlob((b) => resolve(b || file), 'image/png'));
@@ -1879,7 +1914,7 @@
         logger: (m) => {
           if (onProgress && m?.status) {
             const pct = typeof m.progress === 'number' ? ` (${Math.round(m.progress * 100)}%)` : '';
-            onProgress(`${m.status === 'recognizing text' ? labelText : 'Preparing reader'}${pct}...`);
+            onProgress(`${m.status === 'recognizing text' ? `${labelText} (v44)` : 'Preparing reader'}${pct}...`);
           }
         },
       });
@@ -1890,17 +1925,17 @@
     const currentYear = new Date().getFullYear();
     const isCurrentOrFuture = (iso) => Boolean(iso) && Number(iso.slice(0, 4)) >= currentYear;
 
-    // Pass 1: Full-frame lossless grayscale PNG with quiet margin
-    const prep1 = await preprocessImageForOcr(file, { centerCrop: false, angleDeg: 0 });
+    // Pass 1: Original image directly (zero distortion on clean labels)
+    const prep1 = await preprocessImageForOcr(file, { centerCrop: false, angleDeg: 0, adaptive: false });
     const pass1 = await ocrRecognize(prep1, 'Reading printed text');
     if (isCurrentOrFuture(pass1.parsed.expiryDate)) {
       return pass1;
     }
 
-    // Pass 2: Center-cropped + gentle -7deg deskew (recovers tilted carton/pack stamps cleanly)
-    if (onProgress) onProgress('Checking center label & angle (Pass 2)...');
-    const prep2 = await preprocessImageForOcr(file, { centerCrop: true, angleDeg: -7 });
-    const pass2 = await ocrRecognize(prep2, 'Reading tilted label');
+    // Pass 2: Local adaptive threshold + center-crop + -7deg deskew (crinkled/glossy/tilted stamps)
+    if (onProgress) onProgress('Enhancing uneven lighting & angle (Pass 2)...');
+    const prep2 = await preprocessImageForOcr(file, { centerCrop: true, angleDeg: -7, adaptive: true });
+    const pass2 = await ocrRecognize(prep2, 'Reading enhanced label');
     if (isCurrentOrFuture(pass2.parsed.expiryDate)) {
       return {
         rawText: pass2.rawText,
@@ -1914,12 +1949,12 @@
       };
     }
 
-    // Pass 3: Try +7deg deskew only if neither Pass 1 nor Pass 2 found any expiry date
+    // Pass 3: Upright adaptive threshold across full image if neither Pass 1 nor Pass 2 found expiry
     let pass3 = null;
     if (!pass1.parsed.expiryDate && !pass2.parsed.expiryDate) {
-      if (onProgress) onProgress('Re-checking opposite angle (Pass 3)...');
-      const prep3 = await preprocessImageForOcr(file, { centerCrop: true, angleDeg: 7 });
-      pass3 = await ocrRecognize(prep3, 'Reading opposite angle');
+      if (onProgress) onProgress('Checking full-frame contrast (Pass 3)...');
+      const prep3 = await preprocessImageForOcr(file, { centerCrop: false, angleDeg: 0, adaptive: true });
+      pass3 = await ocrRecognize(prep3, 'Reading adaptive text');
     }
 
     // Preserve Pass 1 result when Pass 1 already read an upright past expiry date cleanly
