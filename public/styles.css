@@ -2311,6 +2311,28 @@ body {
   gap: 6px;
 }
 
+.weekly-subtitle {
+  margin: 0 0 8px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.month-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 5px;
+  text-align: center;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.month-cal-empty {
+  min-height: 44px;
+}
+
 .weekly-days-row {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));

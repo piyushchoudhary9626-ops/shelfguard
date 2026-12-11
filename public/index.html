@@ -14,7 +14,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="./styles.css?v=45" />
+  <link rel="stylesheet" href="./styles.css?v=46" />
 </head>
 <body>
   <!-- Full-Screen Auth View (Shown before entering app) -->
@@ -213,7 +213,7 @@
       </div>
       <div class="reminder-actions">
         <button type="button" class="btn btn-sm btn-warning hidden" id="btnEnableBrowserPush">🔔 Allow Auto-Notifications</button>
-        <button type="button" class="btn btn-sm btn-secondary" id="btnBannerClearance">🏷️ Clearance Deals</button>
+        <button type="button" class="btn btn-sm btn-secondary shop-only hidden" id="btnBannerClearance">🏷️ Clearance Deals</button>
         <button type="button" class="btn btn-sm btn-outline" id="btnOpenAlertCenter">📋 Auto-Alert Log</button>
         <button type="button" class="btn btn-sm btn-whatsapp" id="btnBannerWhatsapp">💬 Share List</button>
       </div>
@@ -280,6 +280,7 @@
           <button type="button" class="btn btn-sm btn-outline" id="btnOpenAnalytics">📅 Savings &amp; Calendar</button>
         </div>
       </div>
+      <p class="weekly-subtitle" id="weeklyCalendarSubtitle">📅 Next 7 Days Expiry — Tap a date below to see items expiring on that day</p>
       <div class="weekly-days-row" id="weeklyCalendarGrid"></div>
     </section>
 
@@ -858,7 +859,7 @@
 
     <div class="drawer-nav">
       <button type="button" class="drawer-item" data-drawer-action="items"><span>📦</span><span data-i18n="drawer_items">All Items</span></button>
-      <button type="button" class="drawer-item" data-drawer-action="clearance"><span>🏷️</span><span data-i18n="drawer_clearance">Clearance Deals (Share)</span></button>
+      <button type="button" class="drawer-item shop-only hidden" data-drawer-action="clearance"><span>🏷️</span><span data-i18n="drawer_clearance">Clearance Deals (Share)</span></button>
       <button type="button" class="drawer-item" data-drawer-action="analytics"><span>📅</span><span data-i18n="drawer_analytics">Savings &amp; Calendar</span></button>
       <button type="button" class="drawer-item" data-drawer-action="sticker"><span>🏷️</span><span data-i18n="drawer_sticker">Create QR Sticker</span></button>
       <button type="button" class="drawer-item" data-drawer-action="import"><span>📥</span><span data-i18n="drawer_import">Import Items (Excel / CSV)</span></button>
@@ -1070,6 +1071,10 @@
             <p class="presets-title" id="analyticsCalendarTitle" style="margin:0;">Monthly Expiry Calendar</p>
             <button type="button" class="btn btn-sm btn-outline hidden" id="btnCalendarClearFilter">Show All Dates</button>
           </div>
+          <p class="muted-note" id="analyticsCalendarHelp" style="margin:0 0 8px;">🟡 Expiring • 🔴 Expired • Numbers show item count. Tap any date to filter.</p>
+          <div class="month-cal-weekdays" aria-hidden="true">
+            <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+          </div>
           <div class="month-cal-grid" id="analyticsCalendarGrid"></div>
         </div>
       </div>
@@ -1085,8 +1090,8 @@
   <!-- Optional CDN libraries for universal browser QR scanning & QR SVG generation (graceful fallback when offline) -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
-  <script src="./config.js?v=45" defer></script>
-  <script src="./cloud.js?v=45" defer></script>
-  <script src="./app.js?v=45" defer></script>
+  <script src="./config.js?v=46" defer></script>
+  <script src="./cloud.js?v=46" defer></script>
+  <script src="./app.js?v=46" defer></script>
 </body>
 </html>

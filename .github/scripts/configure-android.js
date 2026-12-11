@@ -53,11 +53,13 @@ const adaptiveXml = [
 fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveXml, 'utf8');
 fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveXml, 'utf8');
 
-// 3. Inject CAMERA and POST_NOTIFICATIONS permissions in AndroidManifest.xml
+// 3. Inject CAMERA, RECORD_AUDIO, and POST_NOTIFICATIONS permissions in AndroidManifest.xml
 const manifestPath = path.join('android', 'app', 'src', 'main', 'AndroidManifest.xml');
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 const neededPerms = [
   '<uses-permission android:name="android.permission.CAMERA" />',
+  '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+  '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
   '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
   '<uses-feature android:name="android.hardware.camera" android:required="false" />',
 ].filter((p) => !manifest.includes(p));
@@ -67,7 +69,7 @@ if (neededPerms.length > 0) {
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
 
-// 4. Request runtime camera permission in MainActivity so QR/barcode WebView scanner works smoothly
+// 4. Request runtime CAMERA + RECORD_AUDIO permissions in MainActivity so scanner & voice mic work smoothly
 const mainActPath = path.join('android', 'app', 'src', 'main', 'java', 'in', 'shelfguard', 'app', 'MainActivity.java');
 fs.writeFileSync(
   mainActPath,
@@ -79,14 +81,23 @@ fs.writeFileSync(
     'import android.os.Build;',
     'import android.os.Bundle;',
     'import com.getcapacitor.BridgeActivity;',
+    'import java.util.ArrayList;',
+    'import java.util.List;',
     '',
     'public class MainActivity extends BridgeActivity {',
     '    @Override',
     '    public void onCreate(Bundle savedInstanceState) {',
     '        super.onCreate(savedInstanceState);',
     '        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {',
+    '            List<String> req = new ArrayList<>();',
     '            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {',
-    '                requestPermissions(new String[]{Manifest.permission.CAMERA}, 1001);',
+    '                req.add(Manifest.permission.CAMERA);',
+    '            }',
+    '            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {',
+    '                req.add(Manifest.permission.RECORD_AUDIO);',
+    '            }',
+    '            if (!req.isEmpty()) {',
+    '                requestPermissions(req.toArray(new String[0]), 1001);',
     '            }',
     '        }',
     '    }',

@@ -764,8 +764,8 @@
       ? (shop ? 'बिक गया' : 'इस्तेमाल हुआ')
       : (shop ? 'Mark Sold' : 'Mark Finished');
     const waLabel = currentLang === 'hi'
-      ? (st.key === 'soon' ? '🏷️ ऑफ़र' : 'शेयर')
-      : (st.key === 'soon' ? '🏷️ Offer' : 'Share');
+      ? (shop && st.key === 'soon' ? '🏷️ ऑफ़र' : 'शेयर')
+      : (shop && st.key === 'soon' ? '🏷️ Offer' : 'Share');
     const editLabel = currentLang === 'hi' ? 'बदलें' : 'Edit';
     const stickerLabel = currentLang === 'hi' ? 'स्टिकर' : 'Sticker';
     const deleteLabel = currentLang === 'hi' ? 'हटाएं' : 'Delete';
@@ -3107,7 +3107,7 @@
   }
 
   function shareSingleWhatsApp(item, st) {
-    if (st.key === 'soon') {
+    if (isShopAccount() && st.key === 'soon') {
       openClearanceModal(item.id);
       return;
     }
@@ -4923,6 +4923,7 @@
     $('btnVoiceSearch').addEventListener('click', () => {
       startVoiceInput({
         buttonEl: $('btnVoiceSearch'),
+        fallbackInputEl: $('searchInput'),
         onResult: (transcript) => {
           const parsed = parseVoiceItemSpeech(transcript);
           const term = parsed.name || transcript.trim();
@@ -4939,6 +4940,7 @@
       startVoiceInput({
         buttonEl: $('btnVoiceFillItem'),
         statusEl: $('voiceFillStatus'),
+        fallbackInputEl: $('fieldName'),
         onResult: (transcript) => {
           const parsed = parseVoiceItemSpeech(transcript);
           if (parsed.name) $('fieldName').value = parsed.name;
@@ -5197,12 +5199,40 @@
     return out;
   }
 
-  function startVoiceInput({ onResult, buttonEl, statusEl }) {
+  async function startVoiceInput({ onResult, buttonEl, statusEl, fallbackInputEl }) {
+    // 1. Trigger native browser / WebView Microphone permission dialog upfront if available
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+      } catch (permErr) {
+        const isDenied = permErr?.name === 'NotAllowedError' || permErr?.name === 'PermissionDeniedError';
+        const msg = isDenied
+          ? (currentLang === 'hi'
+              ? 'माइक अनुमति बंद है — ब्राउज़र या फोन App Settings में Microphone Allow करें।'
+              : 'Microphone blocked — allow Microphone permission in browser/app settings.')
+          : (currentLang === 'hi'
+              ? 'माइक चालू नहीं हो पा रहा — फोन कीबोर्ड के 🎤 बटन से बोलकर लिखें।'
+              : 'Microphone unavailable — tap the 🎤 mic key on your phone keyboard.');
+        if (statusEl) statusEl.textContent = msg;
+        if (fallbackInputEl) fallbackInputEl.focus();
+        showToast(msg);
+        return;
+      }
+    }
+
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
-      showToast('Voice input is not supported in this browser — try Chrome / Android app.');
+      const msg =
+        currentLang === 'hi'
+          ? 'इस ऐप/ब्राउज़र में सीधा Voice उपलब्ध नहीं — नीचे बॉक्स में फोन कीबोर्ड का 🎤 बटन दबाकर बोलें।'
+          : 'Direct speech engine unavailable here — tap the 🎤 mic key on your phone keyboard inside the box!';
+      if (statusEl) statusEl.textContent = msg;
+      if (fallbackInputEl) fallbackInputEl.focus();
+      showToast(msg);
       return;
     }
+
     try {
       const rec = new SR();
       rec.lang = currentLang === 'hi' ? 'hi-IN' : 'en-IN';
@@ -5216,7 +5246,18 @@
         if (text && onResult) onResult(text);
       };
       rec.onerror = (err) => {
-        const msg = err?.error === 'not-allowed' ? 'Microphone permission denied.' : 'Could not hear clearly, please try again.';
+        let msg;
+        if (err?.error === 'not-allowed' || err?.error === 'service-not-allowed') {
+          msg =
+            currentLang === 'hi'
+              ? 'वॉइस सेवा अनुमति नहीं मिली — फोन कीबोर्ड के 🎤 बटन से बोलकर लिखें।'
+              : 'Speech permission/service blocked — allow Mic or use your keyboard 🎤 button.';
+          if (fallbackInputEl) fallbackInputEl.focus();
+        } else if (err?.error === 'no-speech') {
+          msg = currentLang === 'hi' ? 'आवाज़ सुनाई नहीं दी — माइक के पास बोलें।' : 'No speech heard — please speak closer to the mic.';
+        } else {
+          msg = currentLang === 'hi' ? 'आवाज़ साफ नहीं आई — दोबारा कोशिश करें।' : 'Could not recognize speech — try again or use keyboard 🎤.';
+        }
         if (statusEl) statusEl.textContent = msg;
         showToast(msg);
       };
@@ -5226,7 +5267,8 @@
       rec.start();
     } catch {
       if (buttonEl) buttonEl.classList.remove('is-listening');
-      showToast('Voice input unavailable on this device.');
+      if (fallbackInputEl) fallbackInputEl.focus();
+      showToast('Voice input unavailable — tap the 🎤 mic key on your phone keyboard.');
     }
   }
 
@@ -5296,6 +5338,17 @@
     }
     if ($('btnClearCalendarFilter')) {
       $('btnClearCalendarFilter').classList.toggle('hidden', !selectedCalendarDate);
+      $('btnClearCalendarFilter').textContent =
+        currentLang === 'hi' ? '✕ सभी तारीखें दिखाएं' : '✕ Clear Date Filter';
+    }
+    if ($('weeklyCalendarSubtitle')) {
+      $('weeklyCalendarSubtitle').textContent = selectedCalendarDate
+        ? (currentLang === 'hi'
+            ? `📅 चुनी हुई तारीख: ${formatReadableDate(selectedCalendarDate)} (सिर्फ इसी दिन के आइटम दिख रहे हैं)`
+            : `📅 Filtered to ${formatReadableDate(selectedCalendarDate)} — tap "Clear Date Filter" to show all`)
+        : (currentLang === 'hi'
+            ? '📅 अगले 7 दिन की एक्सपायरी — उस दिन के आइटम देखने के लिए तारीख पर टैप करें'
+            : '📅 Next 7 Days Expiry — Tap any day below to filter items expiring on that date');
     }
 
     const grid = $('weeklyCalendarGrid');
@@ -5313,10 +5366,14 @@
         i === 0
           ? (currentLang === 'hi' ? 'आज' : 'Today')
           : dt.toLocaleDateString(currentLang === 'hi' ? 'hi-IN' : 'en-IN', { weekday: 'short' });
+      const countLabel =
+        cnt > 0
+          ? (currentLang === 'hi' ? `${cnt} आइटम` : `${cnt}`)
+          : '0';
       btn.innerHTML = `
         <span class="cal-day-name">${escapeHtml(dayLabel)}</span>
         <strong class="cal-day-num">${dt.getDate()}</strong>
-        <span class="cal-day-badge">${cnt > 0 ? cnt : '•'}</span>
+        <span class="cal-day-badge">${escapeHtml(countLabel)}</span>
       `;
       btn.addEventListener('click', () => {
         selectedCalendarDate = selectedCalendarDate === iso ? '' : iso;
@@ -5378,9 +5435,21 @@
       year: 'numeric',
     });
     $('btnCalendarClearFilter').classList.toggle('hidden', !selectedCalendarDate);
+    if ($('analyticsCalendarHelp')) {
+      $('analyticsCalendarHelp').textContent =
+        currentLang === 'hi'
+          ? '🟡 जल्द एक्सपायर • 🔴 एक्सपायर • तारीख पर टैप करके उस दिन के आइटम देखें'
+          : '🟡 Expiring • 🔴 Expired • Numbers show item count. Tap any date to filter.';
+    }
 
     const calGrid = $('analyticsCalendarGrid');
     calGrid.innerHTML = '';
+    const firstWeekday = new Date(yr, mo, 1).getDay();
+    for (let pad = 0; pad < firstWeekday; pad++) {
+      const emptyCell = document.createElement('span');
+      emptyCell.className = 'month-cal-empty';
+      calGrid.appendChild(emptyCell);
+    }
     for (let day = 1; day <= daysInMonth; day++) {
       const iso = `${yr}-${String(mo + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const info = stats.dateCounts.get(iso);
