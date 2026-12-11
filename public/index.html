@@ -14,7 +14,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="./styles.css?v=44" />
+  <link rel="stylesheet" href="./styles.css?v=45" />
 </head>
 <body>
   <!-- Full-Screen Auth View (Shown before entering app) -->
@@ -187,6 +187,8 @@
       </div>
 
       <div class="topbar-actions">
+        <button type="button" class="icon-btn" id="btnLangToggle" title="Switch Language (English / हिंदी)">🌐 <span id="langToggleLabel">EN</span></button>
+        <button type="button" class="icon-btn" id="btnThemeToggle" title="Toggle Dark Mode">🌙</button>
         <button type="button" class="icon-btn" id="btnHelp" title="How ShelfGuard Works">❓ <span class="desktop-only-inline">Help</span></button>
         <button type="button" class="icon-btn" id="btnBell" title="Auto-Notification Center">
           🔔 <span class="badge" id="alertCountBadge">0</span>
@@ -211,6 +213,7 @@
       </div>
       <div class="reminder-actions">
         <button type="button" class="btn btn-sm btn-warning hidden" id="btnEnableBrowserPush">🔔 Allow Auto-Notifications</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="btnBannerClearance">🏷️ Clearance Deals</button>
         <button type="button" class="btn btn-sm btn-outline" id="btnOpenAlertCenter">📋 Auto-Alert Log</button>
         <button type="button" class="btn btn-sm btn-whatsapp" id="btnBannerWhatsapp">💬 Share List</button>
       </div>
@@ -265,12 +268,28 @@
       </button>
     </section>
 
+    <!-- Weekly Expiry Calendar & Monthly Savings Strip -->
+    <section class="weekly-calendar-strip" id="weeklyCalendarSection" aria-label="7-Day Expiry Calendar & Monthly Summary">
+      <div class="weekly-head-row">
+        <div class="month-pills">
+          <span class="month-pill month-pill-saved" id="monthSavedPill">💰 Saved: ₹0</span>
+          <span class="month-pill month-pill-wasted" id="monthWastedPill">📉 Expired/Lost: ₹0</span>
+        </div>
+        <div class="weekly-head-actions">
+          <button type="button" class="btn btn-sm btn-outline hidden" id="btnClearCalendarFilter">✕ Clear Date Filter</button>
+          <button type="button" class="btn btn-sm btn-outline" id="btnOpenAnalytics">📅 Savings &amp; Calendar</button>
+        </div>
+      </div>
+      <div class="weekly-days-row" id="weeklyCalendarGrid"></div>
+    </section>
+
     <!-- Search, Sort & Filter Tabs -->
     <section class="toolbar" id="itemsToolbar">
       <div class="toolbar-top">
         <div class="search-box">
           <span class="search-icon">🔍</span>
           <input type="search" id="searchInput" placeholder="Search by item name, barcode, category, or batch..." />
+          <button type="button" class="voice-btn" id="btnVoiceSearch" title="Voice Search (Speak item name)" aria-label="Voice Search">🎤</button>
         </div>
         <select id="categoryFilterSelect" class="sort-select" aria-label="Filter by category">
           <option value="all">All Categories</option>
@@ -473,6 +492,11 @@
       </div>
       <form id="itemForm" class="modal-body form-grid">
         <input type="hidden" id="fieldId" />
+
+        <div class="form-group full voice-fill-bar">
+          <button type="button" class="btn btn-sm btn-outline" id="btnVoiceFillItem">🎤 Speak Item &amp; Expiry</button>
+          <small class="muted-note" id="voiceFillStatus" style="margin:0;">e.g. "Amul Milk 25 December 60 rupees"</small>
+        </div>
 
         <div class="form-group full">
           <label for="fieldCode">Scanned QR / Barcode (Optional)</label>
@@ -833,23 +857,30 @@
     </div>
 
     <div class="drawer-nav">
-      <button type="button" class="drawer-item" data-drawer-action="items"><span>📦</span><span>All Items</span></button>
-      <button type="button" class="drawer-item" data-drawer-action="sticker"><span>🏷️</span><span>Create QR Sticker</span></button>
-      <button type="button" class="drawer-item" data-drawer-action="import"><span>📥</span><span>Import Items (Excel / CSV)</span></button>
-      <button type="button" class="drawer-item" data-drawer-action="export"><span>📊</span><span>Export / Share Excel</span></button>
-      <button type="button" class="drawer-item" data-drawer-action="switch"><span>👤</span><span>Switch Account</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="items"><span>📦</span><span data-i18n="drawer_items">All Items</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="clearance"><span>🏷️</span><span data-i18n="drawer_clearance">Clearance Deals (Share)</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="analytics"><span>📅</span><span data-i18n="drawer_analytics">Savings &amp; Calendar</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="sticker"><span>🏷️</span><span data-i18n="drawer_sticker">Create QR Sticker</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="import"><span>📥</span><span data-i18n="drawer_import">Import Items (Excel / CSV)</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="export"><span>📊</span><span data-i18n="drawer_export">Export / Share Excel</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="switch"><span>👤</span><span data-i18n="drawer_switch">Switch Account</span></button>
       <button type="button" class="drawer-item" data-drawer-action="pro">
         <span>👑</span>
-        <span style="flex:1;">Go Ad-Free (Pro)</span>
+        <span style="flex:1;" data-i18n="drawer_pro">Go Ad-Free (Pro)</span>
         <span class="drawer-pro-pill" id="drawerProBadge">₹99</span>
       </button>
-      <button type="button" class="drawer-item" data-drawer-action="settings"><span>⚙️</span><span>Account Settings</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="settings"><span>⚙️</span><span data-i18n="drawer_settings">Account Settings</span></button>
 
       <div class="drawer-divider"></div>
 
-      <button type="button" class="drawer-item" data-drawer-action="rate"><span>⭐</span><span>Rate App</span></button>
-      <button type="button" class="drawer-item" data-drawer-action="share-app"><span>🔗</span><span>Share App</span></button>
-      <button type="button" class="drawer-item" data-drawer-action="help"><span>❓</span><span>How It Works</span></button>
+      <button type="button" class="drawer-item" id="btnDrawerTheme"><span id="drawerThemeIcon">🌙</span><span id="drawerThemeLabel">Dark Mode</span></button>
+      <button type="button" class="drawer-item" id="btnDrawerLang"><span>🌐</span><span id="drawerLangLabel">Language: English / हिंदी</span></button>
+
+      <div class="drawer-divider"></div>
+
+      <button type="button" class="drawer-item" data-drawer-action="rate"><span>⭐</span><span data-i18n="drawer_rate">Rate App</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="share-app"><span>🔗</span><span data-i18n="drawer_share">Share App</span></button>
+      <button type="button" class="drawer-item" data-drawer-action="help"><span>❓</span><span data-i18n="drawer_help">How It Works</span></button>
     </div>
 
     <div class="drawer-footer">
@@ -963,6 +994,88 @@
     </div>
   </div>
 
+  <!-- Clearance Discount Offer & Customer Share Modal -->
+  <div class="modal hidden" id="clearanceModal" role="dialog" aria-modal="true" aria-labelledby="clearanceModalTitle">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2 id="clearanceModalTitle">🏷️ Clearance Offer — WhatsApp Deal Maker</h2>
+        <button type="button" class="close-btn" data-close="clearanceModal">&times;</button>
+      </div>
+      <div class="modal-body export-modal-body">
+        <p class="muted-note" style="margin:0;">
+          Turn soon-to-expire stock into instant sales! Pick discount % and items to create a customer-ready WhatsApp Status / Group deal message.
+        </p>
+
+        <div class="clearance-discount-bar">
+          <span class="presets-title" style="margin:0;">Discount %:</span>
+          <div class="quick-dates" id="clearanceDiscountPills">
+            <button type="button" class="chip" data-discount="15">15% OFF</button>
+            <button type="button" class="chip active" data-discount="20">20% OFF</button>
+            <button type="button" class="chip" data-discount="30">30% OFF</button>
+            <button type="button" class="chip" data-discount="50">50% OFF</button>
+          </div>
+          <input type="number" id="clearanceCustomPct" min="5" max="90" value="20" class="clearance-pct-input" aria-label="Custom discount percent" />
+        </div>
+
+        <div class="clearance-items-list" id="clearanceItemsList"></div>
+
+        <div class="form-group full" style="margin-top:6px;">
+          <label for="clearanceMessageInput">WhatsApp Deal Message Preview (Editable)</label>
+          <textarea id="clearanceMessageInput" rows="5" class="clearance-textarea"></textarea>
+        </div>
+
+        <div class="form-actions full">
+          <button type="button" class="btn btn-outline" id="btnCopyClearance">📋 Copy Deal Text</button>
+          <button type="button" class="btn btn-whatsapp" id="btnShareClearanceWa">💬 Share on WhatsApp / Status</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Monthly Savings, Wastage & Expiry Calendar Modal -->
+  <div class="modal hidden" id="analyticsModal" role="dialog" aria-modal="true" aria-labelledby="analyticsModalTitle">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2 id="analyticsModalTitle">📊 Monthly Savings &amp; Expiry Calendar</h2>
+        <button type="button" class="close-btn" data-close="analyticsModal">&times;</button>
+      </div>
+      <div class="modal-body export-modal-body">
+        <div class="analytics-summary-grid">
+          <div class="analytics-kpi analytics-kpi-ok">
+            <small>Saved This Month (Used / Sold)</small>
+            <strong id="analyticsSavedVal">₹0</strong>
+          </div>
+          <div class="analytics-kpi analytics-kpi-loss">
+            <small>Wasted / Expired This Month</small>
+            <strong id="analyticsWastedVal">₹0</strong>
+          </div>
+          <div class="analytics-kpi analytics-kpi-rate">
+            <small>Monthly Save Rate</small>
+            <strong id="analyticsSaveRate">100%</strong>
+          </div>
+        </div>
+
+        <div class="analytics-chart-card">
+          <p class="presets-title" style="margin:0 0 8px;">Saved vs Wasted Value Comparison</p>
+          <div id="analyticsBarChart"></div>
+        </div>
+
+        <div class="analytics-chart-card">
+          <p class="presets-title" style="margin:0 0 8px;">Active Stock Value by Category</p>
+          <div id="analyticsCategoryBars"></div>
+        </div>
+
+        <div class="analytics-chart-card">
+          <div class="calendar-modal-head">
+            <p class="presets-title" id="analyticsCalendarTitle" style="margin:0;">Monthly Expiry Calendar</p>
+            <button type="button" class="btn btn-sm btn-outline hidden" id="btnCalendarClearFilter">Show All Dates</button>
+          </div>
+          <div class="month-cal-grid" id="analyticsCalendarGrid"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast with Undo -->
   <div class="toast hidden" id="toast">
     <span id="toastMessage">Saved!</span>
@@ -972,8 +1085,8 @@
   <!-- Optional CDN libraries for universal browser QR scanning & QR SVG generation (graceful fallback when offline) -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
-  <script src="./config.js?v=44" defer></script>
-  <script src="./cloud.js?v=44" defer></script>
-  <script src="./app.js?v=44" defer></script>
+  <script src="./config.js?v=45" defer></script>
+  <script src="./cloud.js?v=45" defer></script>
+  <script src="./app.js?v=45" defer></script>
 </body>
 </html>

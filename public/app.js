@@ -56,6 +56,11 @@
   let pendingImportedItems = [];
   let selectedAppRating = 5;
   let returnUserIdBeforeSwitch = null;
+  let currentTheme = localStorage.getItem('shelfguard_theme_v1') === 'dark' ? 'dark' : 'light';
+  let currentLang = localStorage.getItem('shelfguard_lang_v1') === 'hi' ? 'hi' : 'en';
+  let selectedCalendarDate = '';
+  let clearanceDiscountPct = 20;
+  let clearanceSelectedIds = new Set();
 
   const $ = (id) => document.getElementById(id);
 
@@ -569,6 +574,7 @@
 
     syncMobileNavActive();
     syncProUi(acct);
+    renderWeeklyCalendarAndSummary(acct);
     renderList();
   }
 
@@ -670,15 +676,31 @@
       });
     }
 
-    const SECTION_TITLES = {
-      all: 'All Active Items',
-      soon: 'Expiring Soon',
-      expired: 'Expired Items',
-      safe: 'Fresh / Safe Items',
-      history: 'Completed History',
-    };
-    $('listSectionTitle').textContent = SECTION_TITLES[activeFilter] || 'Items';
-    $('listCountPill').textContent = `${rows.length} item${rows.length === 1 ? '' : 's'}`;
+    if (activeFilter !== 'history' && selectedCalendarDate) {
+      rows = rows.filter((entry) => entry.item.expiryDate === selectedCalendarDate);
+    }
+
+    const SECTION_TITLES = currentLang === 'hi'
+      ? {
+          all: 'सभी सक्रिय आइटम',
+          soon: 'जल्द एक्सपायर होने वाले',
+          expired: 'एक्सपायर हो चुके',
+          safe: 'ताज़ा / सुरक्षित आइटम',
+          history: 'इतिहास (पूरे हुए)',
+        }
+      : {
+          all: 'All Active Items',
+          soon: 'Expiring Soon',
+          expired: 'Expired Items',
+          safe: 'Fresh / Safe Items',
+          history: 'Completed History',
+        };
+    const baseTitle = SECTION_TITLES[activeFilter] || 'Items';
+    $('listSectionTitle').textContent =
+      activeFilter !== 'history' && selectedCalendarDate
+        ? `${baseTitle} (${formatReadableDate(selectedCalendarDate)})`
+        : baseTitle;
+    $('listCountPill').textContent = `${rows.length} ${currentLang === 'hi' ? 'आइटम' : `item${rows.length === 1 ? '' : 's'}`}`;
 
     const isCompact = viewMode === 'compact';
     container.classList.toggle('is-compact', isCompact);
@@ -738,8 +760,15 @@
 
     const pillClass =
       st.key === 'expired' ? 'pill-expired' : st.key === 'soon' ? 'pill-soon' : 'pill-safe';
-    const finishLabel = shop ? 'Mark Sold' : 'Mark Finished';
-    const waLabel = shop && st.key === 'soon' ? '20% Offer' : 'Share';
+    const finishLabel = currentLang === 'hi'
+      ? (shop ? 'बिक गया' : 'इस्तेमाल हुआ')
+      : (shop ? 'Mark Sold' : 'Mark Finished');
+    const waLabel = currentLang === 'hi'
+      ? (st.key === 'soon' ? '🏷️ ऑफ़र' : 'शेयर')
+      : (st.key === 'soon' ? '🏷️ Offer' : 'Share');
+    const editLabel = currentLang === 'hi' ? 'बदलें' : 'Edit';
+    const stickerLabel = currentLang === 'hi' ? 'स्टिकर' : 'Sticker';
+    const deleteLabel = currentLang === 'hi' ? 'हटाएं' : 'Delete';
     const tip = CATEGORY_TIPS[item.category] || CATEGORY_TIPS.Other;
     const catIcon = CATEGORY_ICONS[item.category] || '📦';
     const barColor = st.key === 'expired' ? 'var(--danger)' : st.key === 'soon' ? 'var(--warn)' : 'var(--ok)';
@@ -774,10 +803,10 @@
       ${st.key !== 'safe' ? `<div class="tip-pill">${escapeHtml(tip)}</div>` : ''}
       <div class="item-actions">
         <button type="button" class="btn btn-sm btn-finish" data-action="finish">${finishLabel}</button>
-        <button type="button" class="btn btn-sm btn-outline" data-action="edit">Edit</button>
-        <button type="button" class="btn btn-sm btn-outline" data-action="sticker">Sticker</button>
+        <button type="button" class="btn btn-sm btn-outline" data-action="edit">${editLabel}</button>
+        <button type="button" class="btn btn-sm btn-outline" data-action="sticker">${stickerLabel}</button>
         <button type="button" class="btn btn-sm btn-outline" data-action="whatsapp">${waLabel}</button>
-        <button type="button" class="btn btn-sm btn-danger-outline" data-action="delete">Delete</button>
+        <button type="button" class="btn btn-sm btn-danger-outline" data-action="delete">${deleteLabel}</button>
       </div>
     `;
 
@@ -875,10 +904,18 @@
     const idx = acct.items.findIndex((i) => i.id === id);
     if (idx === -1) return;
     const [removed] = acct.items.splice(idx, 1);
+    const wasExpired = getItemStatus(removed).key === 'expired';
+    const histEntry = wasExpired
+      ? { ...removed, outcome: 'removed', closedAt: new Date().toISOString() }
+      : null;
+    if (histEntry) acct.history.unshift(histEntry);
     saveStore();
     render();
 
     showToast(`"${removed.name}" removed.`, () => {
+      if (histEntry) {
+        acct.history = acct.history.filter((h) => h.id !== histEntry.id || h.closedAt !== histEntry.closedAt);
+      }
       acct.items.push(removed);
       saveStore();
       render();
@@ -3070,17 +3107,12 @@
   }
 
   function shareSingleWhatsApp(item, st) {
-    const acct = getActiveAccount();
-    let msg;
-    if (isShopAccount() && st.key === 'soon') {
-      const priceLine = item.price
-        ? ` Now only Rs.${Math.round(Number(item.price) * 0.8)} (MRP Rs.${item.price}, 20% OFF)!`
-        : ' Flat 20% OFF today!';
-      msg = `*[SPECIAL CLEARANCE OFFER] ${acct.accountName}*\n*${item.name}*:${priceLine}\nValid until: ${formatReadableDate(item.expiryDate)}`;
-      window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+    if (st.key === 'soon') {
+      openClearanceModal(item.id);
       return;
     }
-    msg = `*[EXPIRY REMINDER] ${acct.accountName}*\nItem: *${item.name}*\nStatus: ${st.label}\nExpiry: ${formatReadableDate(item.expiryDate)}\nQty: ${item.qty || 1}\n\nMark finished in ShelfGuard if already used.`;
+    const acct = getActiveAccount();
+    const msg = `*[EXPIRY REMINDER] ${acct.accountName}*\nItem: *${item.name}*\nStatus: ${st.label}\nExpiry: ${formatReadableDate(item.expiryDate)}\nQty: ${item.qty || 1}\n\nMark finished in ShelfGuard if already used.`;
     window.open(buildWhatsAppUrl(msg), '_blank', 'noopener');
   }
 
@@ -4665,6 +4697,10 @@
           render();
         } else if (action === 'import') {
           openImportModal();
+        } else if (action === 'clearance') {
+          openClearanceModal();
+        } else if (action === 'analytics') {
+          openAnalyticsModal();
         } else if (action === 'export') {
           openExportModal('all');
         } else if (action === 'sticker') {
@@ -4828,6 +4864,635 @@
         $('toast').classList.add('hidden');
       }
     });
+
+    // Theme & Hindi Language Toggles
+    $('btnThemeToggle').addEventListener('click', () => applyTheme(currentTheme === 'dark' ? 'light' : 'dark'));
+    $('btnDrawerTheme').addEventListener('click', () => {
+      closeDrawer();
+      applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
+    });
+    $('btnLangToggle').addEventListener('click', () => applyLanguage(currentLang === 'hi' ? 'en' : 'hi'));
+    $('btnDrawerLang').addEventListener('click', () => {
+      closeDrawer();
+      applyLanguage(currentLang === 'hi' ? 'en' : 'hi');
+    });
+
+    // Weekly Calendar & Analytics
+    $('btnClearCalendarFilter').addEventListener('click', () => {
+      selectedCalendarDate = '';
+      currentPage = 1;
+      render();
+    });
+    $('btnCalendarClearFilter').addEventListener('click', () => {
+      selectedCalendarDate = '';
+      currentPage = 1;
+      closeModal('analyticsModal');
+      render();
+    });
+    $('btnOpenAnalytics').addEventListener('click', openAnalyticsModal);
+
+    // Clearance Deal Studio
+    $('btnBannerClearance').addEventListener('click', () => openClearanceModal());
+    document.querySelectorAll('#clearanceDiscountPills [data-discount]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        setClearanceDiscount(Number(chip.dataset.discount));
+      });
+    });
+    $('clearanceCustomPct').addEventListener('input', () => {
+      setClearanceDiscount(Number($('clearanceCustomPct').value || 20), false);
+    });
+    $('btnCopyClearance').addEventListener('click', async () => {
+      const txt = $('clearanceMessageInput').value.trim();
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast(currentLang === 'hi' ? 'ऑफ़र मैसेज कॉपी हो गया!' : 'Clearance offer copied!');
+      } catch {
+        $('clearanceMessageInput').select();
+        showToast('Select & copy the text above.');
+      }
+    });
+    $('btnShareClearanceWa').addEventListener('click', () => {
+      const txt = $('clearanceMessageInput').value.trim();
+      if (!txt) return;
+      closeModal('clearanceModal');
+      window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`, '_blank', 'noopener');
+    });
+
+    // Voice Search & Voice Item Entry
+    $('btnVoiceSearch').addEventListener('click', () => {
+      startVoiceInput({
+        buttonEl: $('btnVoiceSearch'),
+        onResult: (transcript) => {
+          const parsed = parseVoiceItemSpeech(transcript);
+          const term = parsed.name || transcript.trim();
+          $('searchInput').value = term;
+          searchQuery = term;
+          currentPage = 1;
+          renderList();
+          showToast(currentLang === 'hi' ? `खोजा: "${term}"` : `Searching: "${term}"`);
+        },
+      });
+    });
+
+    $('btnVoiceFillItem').addEventListener('click', () => {
+      startVoiceInput({
+        buttonEl: $('btnVoiceFillItem'),
+        statusEl: $('voiceFillStatus'),
+        onResult: (transcript) => {
+          const parsed = parseVoiceItemSpeech(transcript);
+          if (parsed.name) $('fieldName').value = parsed.name;
+          if (parsed.expiryDate) $('fieldExpiry').value = parsed.expiryDate;
+          if (parsed.price !== '') $('fieldPrice').value = parsed.price;
+          if (parsed.qty !== '') $('fieldQty').value = parsed.qty;
+          const parts = [];
+          if (parsed.name) parts.push(parsed.name);
+          if (parsed.expiryDate) parts.push(`Exp ${parsed.expiryDate}`);
+          if (parsed.price !== '') parts.push(`₹${parsed.price}`);
+          $('voiceFillStatus').textContent = `Heard: "${transcript}"${parts.length ? ` → ${parts.join(' • ')}` : ''}`;
+          showToast(parts.length ? `Voice filled: ${parts.join(', ')}` : `Heard: "${transcript}"`);
+        },
+      });
+    });
+  }
+
+  // ---------- Dark Mode, Language Switch (EN/HI), Voice, Clearance & Analytics ----------
+  const I18N_UI = {
+    en: {
+      drawer_items: 'All Items',
+      drawer_clearance: 'Clearance Deals (Share)',
+      drawer_analytics: 'Savings & Calendar',
+      drawer_sticker: 'Create QR Sticker',
+      drawer_import: 'Import Items (Excel / CSV)',
+      drawer_export: 'Export / Share Excel',
+      drawer_switch: 'Switch Account',
+      drawer_pro: 'Go Ad-Free (Pro)',
+      drawer_settings: 'Account Settings',
+      drawer_rate: 'Rate App',
+      drawer_share: 'Share App',
+      drawer_help: 'How It Works',
+      stat_soon: 'Expiring Soon',
+      stat_expired: 'Expired',
+      stat_safe: 'Fresh / Safe',
+      stat_saved: 'Used / Saved',
+      btn_scan: '📷 Scan QR / Barcode',
+      btn_add: '➕ Add Item',
+      btn_export: '📊 Export / Share Excel',
+      btn_clearance: '🏷️ Clearance Deals',
+      btn_analytics: '📅 Savings & Calendar',
+      btn_voice_item: '🎤 Speak Item & Expiry',
+      tab_all: 'All',
+      tab_soon: 'Expiring Soon',
+      tab_expired: 'Expired',
+      tab_safe: 'Safe',
+      tab_history: 'History',
+      search_ph: 'Search by item name, barcode, category, or batch...',
+      mnav_items: 'Items',
+      mnav_soon: 'Expiring',
+      mnav_stickers: 'Stickers',
+      mnav_settings: 'Settings',
+      tab_signup: 'Create Account',
+      tab_login: 'Log In',
+    },
+    hi: {
+      drawer_items: 'सभी आइटम',
+      drawer_clearance: 'सेल ऑफ़र (WhatsApp शेयर)',
+      drawer_analytics: 'मासिक बचत और कैलेंडर',
+      drawer_sticker: 'QR स्टिकर बनाएं',
+      drawer_import: 'एक्सेल / CSV इम्पोर्ट',
+      drawer_export: 'एक्सेल रिपोर्ट / शेयर',
+      drawer_switch: 'अकाउंट बदलें',
+      drawer_pro: 'विज्ञापन हटाएं (Pro)',
+      drawer_settings: 'अकाउंट सेटिंग्स',
+      drawer_rate: 'ऐप को रेट करें',
+      drawer_share: 'ऐप शेयर करें',
+      drawer_help: 'ऐप कैसे चलाएं',
+      stat_soon: 'जल्द एक्सपायर',
+      stat_expired: 'एक्सपायर हो चुके',
+      stat_safe: 'ताज़ा / सुरक्षित',
+      stat_saved: 'बचत / इस्तेमाल',
+      btn_scan: '📷 QR / बारकोड स्कैन',
+      btn_add: '➕ नया आइटम',
+      btn_export: '📊 एक्सेल शेयर करें',
+      btn_clearance: '🏷️ सेल ऑफ़र',
+      btn_analytics: '📅 बचत और कैलेंडर',
+      btn_voice_item: '🎤 बोलकर नाम और एक्सपायरी डालें',
+      tab_all: 'सभी',
+      tab_soon: 'जल्द एक्सपायर',
+      tab_expired: 'एक्सपायर',
+      tab_safe: 'सुरक्षित',
+      tab_history: 'हिस्ट्री',
+      search_ph: 'आइटम का नाम, बारकोड, कैटेगरी या बैच खोजें...',
+      mnav_items: 'आइटम',
+      mnav_soon: 'एक्सपायरिंग',
+      mnav_stickers: 'स्टिकर',
+      mnav_settings: 'सेटिंग्स',
+      tab_signup: 'नया अकाउंट',
+      tab_login: 'लॉग इन',
+    },
+  };
+
+  function applyTheme(theme) {
+    currentTheme = theme === 'dark' ? 'dark' : 'light';
+    localStorage.setItem('shelfguard_theme_v1', currentTheme);
+    document.documentElement.classList.toggle('theme-dark', currentTheme === 'dark');
+    const isDark = currentTheme === 'dark';
+    if ($('btnThemeToggle')) $('btnThemeToggle').textContent = isDark ? '☀️' : '🌙';
+    if ($('drawerThemeIcon')) $('drawerThemeIcon').textContent = isDark ? '☀️' : '🌙';
+    if ($('drawerThemeLabel')) {
+      $('drawerThemeLabel').textContent =
+        currentLang === 'hi' ? (isDark ? 'लाइट मोड' : 'डार्क मोड') : isDark ? 'Light Mode' : 'Dark Mode';
+    }
+  }
+
+  function applyLanguage(lang) {
+    currentLang = lang === 'hi' ? 'hi' : 'en';
+    localStorage.setItem('shelfguard_lang_v1', currentLang);
+    const dict = I18N_UI[currentLang] || I18N_UI.en;
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const k = el.dataset.i18n;
+      if (dict[k]) el.textContent = dict[k];
+    });
+    const setText = (id, key) => { if ($(id) && dict[key]) $(id).textContent = dict[key]; };
+    const setSel = (sel, key) => {
+      const el = document.querySelector(sel);
+      if (el && dict[key]) el.textContent = dict[key];
+    };
+    setSel('.stat-soon .stat-label', 'stat_soon');
+    setSel('.stat-expired .stat-label', 'stat_expired');
+    setSel('.stat-safe .stat-label', 'stat_safe');
+    setSel('.stat-saved .stat-label', 'stat_saved');
+    setSel('.tab-btn[data-filter="all"]', 'tab_all');
+    setSel('.tab-btn[data-filter="soon"]', 'tab_soon');
+    setSel('.tab-btn[data-filter="expired"]', 'tab_expired');
+    setSel('.tab-btn[data-filter="safe"]', 'tab_safe');
+    setSel('.tab-btn[data-filter="history"]', 'tab_history');
+    setSel('#mnavAll span:last-child', 'mnav_items');
+    setSel('#mnavSoon span:last-child', 'mnav_soon');
+    setSel('#mnavSticker span:last-child', 'mnav_stickers');
+    setSel('#mnavSettings span:last-child', 'mnav_settings');
+    setText('btnOpenScanner', 'btn_scan');
+    setText('btnOpenAdd', 'btn_add');
+    setText('btnOpenExport', 'btn_export');
+    setText('btnBannerClearance', 'btn_clearance');
+    setText('btnOpenAnalytics', 'btn_analytics');
+    setText('btnVoiceFillItem', 'btn_voice_item');
+    setText('tabSignup', 'tab_signup');
+    setText('tabLogin', 'tab_login');
+    if ($('searchInput')) $('searchInput').placeholder = dict.search_ph;
+    if ($('langToggleLabel')) $('langToggleLabel').textContent = currentLang === 'hi' ? 'हिं' : 'EN';
+    if ($('drawerLangLabel')) {
+      $('drawerLangLabel').textContent = currentLang === 'hi' ? 'भाषा: हिंदी (Switch to English)' : 'Language: English / हिंदी';
+    }
+    applyTheme(currentTheme);
+    render();
+  }
+
+  function parseVoiceItemSpeech(transcript, refDate = todayLocal()) {
+    const raw = String(transcript || '').trim();
+    const out = { name: '', expiryDate: '', price: '', qty: '' };
+    if (!raw) return out;
+
+    const hindiMonthMap = {
+      जनवरी: 'january', फरवरी: 'february', मार्च: 'march', अप्रैल: 'april', मई: 'may', जून: 'june',
+      जुलाई: 'july', अगस्त: 'august', सितंबर: 'september', अक्टूबर: 'october', नवंबर: 'november', दिसंबर: 'december',
+      din: 'days', दिन: 'days', mahina: 'months', mahine: 'months', महीना: 'months', महीने: 'months',
+      saal: 'years', साल: 'years', kal: 'tomorrow', कल: 'tomorrow', aaj: 'today', आज: 'today',
+      rupaye: 'rupees', रुपया: 'rupees', रुपये: 'rupees', rupaye_: 'rupees',
+    };
+
+    let work = raw;
+    for (const [hiWord, enWord] of Object.entries(hindiMonthMap)) {
+      work = work.replace(new RegExp(`(^|\\s)${hiWord}(?=\\s|$)`, 'gi'), `$1${enWord}`);
+    }
+
+    const MONTHS = {
+      jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+      may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
+      sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+    };
+
+    const refYear = refDate.getFullYear();
+    const refIso = formatDateInput(refDate);
+
+    // 1. Price e.g. "60 rupees", "rs 60", "₹45"
+    const priceMatch = work.match(/(?:₹|rs\.?|rupees?)\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*(?:rupees?|rs\.?|₹)/i);
+    if (priceMatch) {
+      const n = Number(priceMatch[1] || priceMatch[2]);
+      if (Number.isFinite(n) && n > 0 && n < 100000) out.price = n;
+      work = work.replace(priceMatch[0], ' ');
+    }
+
+    // 2. Qty e.g. "2 packs", "3 pieces"
+    const qtyMatch = work.match(/\b(\d{1,3})\s*(?:packs?|packets?|pieces?|pcs?|bottles?|units?|boxes?|strips?)\b/i);
+    if (qtyMatch) {
+      const q = Number(qtyMatch[1]);
+      if (q > 0) out.qty = q;
+      work = work.replace(qtyMatch[0], ' ');
+    }
+
+    // 3. Relative expiry ("tomorrow", "today", "5 days", "6 months", "1 year", "next month")
+    if (/\btomorrow\b/i.test(work)) {
+      out.expiryDate = formatDateInput(addDays(refDate, 1));
+      work = work.replace(/\btomorrow\b/i, ' ');
+    } else if (/\btoday\b/i.test(work)) {
+      out.expiryDate = refIso;
+      work = work.replace(/\btoday\b/i, ' ');
+    } else if (/\bnext\s+month\b/i.test(work)) {
+      out.expiryDate = addMonthsToIsoDate(refIso, 1);
+      work = work.replace(/\bnext\s+month\b/i, ' ');
+    } else {
+      const relDur = work.match(/\b(\d{1,3})\s*(days?|months?|years?)\b/i);
+      if (relDur) {
+        const n = Number(relDur[1]);
+        const u = relDur[2].toLowerCase();
+        if (u.startsWith('d')) out.expiryDate = formatDateInput(addDays(refDate, n));
+        else if (u.startsWith('m')) out.expiryDate = addMonthsToIsoDate(refIso, n);
+        else if (u.startsWith('y')) out.expiryDate = addMonthsToIsoDate(refIso, n * 12);
+        work = work.replace(relDur[0], ' ');
+      }
+    }
+
+    // 4. Explicit numeric or spoken Month Date ("25 December", "December 25 2027", "12/04/2027")
+    if (!out.expiryDate) {
+      const numDate = work.match(/\b(\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4}|\d{4}[-\/]\d{1,2}[-\/]\d{1,2})\b/);
+      if (numDate) {
+        out.expiryDate = normalizeOcrDateCandidate(numDate[1]);
+        work = work.replace(numDate[0], ' ');
+      }
+    }
+    if (!out.expiryDate) {
+      const dMonY = work.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([A-Za-z]{3,9})(?:\s+(\d{2,4}))?\b/i);
+      if (dMonY && MONTHS[dMonY[2].toLowerCase()]) {
+        const mo = MONTHS[dMonY[2].toLowerCase()];
+        const day = Number(dMonY[1]);
+        let yr = dMonY[3] ? (dMonY[3].length === 2 ? 2000 + Number(dMonY[3]) : Number(dMonY[3])) : refYear;
+        let candidate = makeIsoDate(yr, mo, day);
+        if (candidate && !dMonY[3] && candidate < refIso) {
+          candidate = makeIsoDate(yr + 1, mo, day);
+        }
+        out.expiryDate = candidate;
+        work = work.replace(dMonY[0], ' ');
+      }
+    }
+    if (!out.expiryDate) {
+      const monDY = work.match(/\b([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{2,4}))?\b/i);
+      if (monDY && MONTHS[monDY[1].toLowerCase()]) {
+        const mo = MONTHS[monDY[1].toLowerCase()];
+        const day = Number(monDY[2]);
+        let yr = monDY[3] ? (monDY[3].length === 2 ? 2000 + Number(monDY[3]) : Number(monDY[3])) : refYear;
+        let candidate = makeIsoDate(yr, mo, day);
+        if (candidate && !monDY[3] && candidate < refIso) {
+          candidate = makeIsoDate(yr + 1, mo, day);
+        }
+        out.expiryDate = candidate;
+        work = work.replace(monDY[0], ' ');
+      }
+    }
+
+    out.name = work
+      .replace(/\b(?:expiry|expires?|exp|date|on|ko|hai|pack)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return out;
+  }
+
+  function startVoiceInput({ onResult, buttonEl, statusEl }) {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      showToast('Voice input is not supported in this browser — try Chrome / Android app.');
+      return;
+    }
+    try {
+      const rec = new SR();
+      rec.lang = currentLang === 'hi' ? 'hi-IN' : 'en-IN';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      if (buttonEl) buttonEl.classList.add('is-listening');
+      if (statusEl) statusEl.textContent = currentLang === 'hi' ? '🔴 सुन रहा हूँ... बोलिए' : '🔴 Listening... speak item & date';
+
+      rec.onresult = (evt) => {
+        const text = evt?.results?.[0]?.[0]?.transcript || '';
+        if (text && onResult) onResult(text);
+      };
+      rec.onerror = (err) => {
+        const msg = err?.error === 'not-allowed' ? 'Microphone permission denied.' : 'Could not hear clearly, please try again.';
+        if (statusEl) statusEl.textContent = msg;
+        showToast(msg);
+      };
+      rec.onend = () => {
+        if (buttonEl) buttonEl.classList.remove('is-listening');
+      };
+      rec.start();
+    } catch {
+      if (buttonEl) buttonEl.classList.remove('is-listening');
+      showToast('Voice input unavailable on this device.');
+    }
+  }
+
+  // ---------- Monthly Savings/Wastage & 7-Day Expiry Calendar ----------
+  function computeMonthlyAnalytics(acct, refDate = todayLocal()) {
+    const monthPrefix = formatDateInput(refDate).slice(0, 7);
+    let savedValue = 0;
+    let savedCount = 0;
+    let wastedValue = 0;
+    let wastedCount = 0;
+
+    for (const h of acct?.history || []) {
+      const val = Number(h.price || 0) * Number(h.qty || 1);
+      const inMonth = String(h.closedAt || '').slice(0, 7) === monthPrefix;
+      if (!inMonth) continue;
+      if (h.outcome === 'used') {
+        savedValue += val;
+        savedCount++;
+      } else if (h.outcome === 'removed') {
+        wastedValue += val;
+        wastedCount++;
+      }
+    }
+
+    let activeExpiredVal = 0;
+    const catTotals = new Map();
+    const dateCounts = new Map();
+
+    for (const item of acct?.items || []) {
+      const st = getItemStatus(item);
+      const val = Number(item.price || 0) * Number(item.qty || 1);
+      if (st.key === 'expired') activeExpiredVal += val;
+      const cat = item.category || 'Other';
+      catTotals.set(cat, (catTotals.get(cat) || 0) + val);
+      if (item.expiryDate) {
+        const prev = dateCounts.get(item.expiryDate) || { count: 0, hasExpired: false };
+        prev.count++;
+        if (st.key === 'expired') prev.hasExpired = true;
+        dateCounts.set(item.expiryDate, prev);
+      }
+    }
+
+    const totalLost = Math.round(wastedValue + activeExpiredVal);
+    const totalSaved = Math.round(savedValue);
+    const denom = totalSaved + totalLost;
+    const saveRate = denom > 0 ? Math.round((totalSaved / denom) * 100) : 100;
+
+    return {
+      monthPrefix,
+      savedValue: totalSaved,
+      savedCount,
+      wastedValue: totalLost,
+      wastedCount,
+      saveRate,
+      catTotals,
+      dateCounts,
+    };
+  }
+
+  function renderWeeklyCalendarAndSummary(acct) {
+    const stats = computeMonthlyAnalytics(acct);
+    if ($('monthSavedPill')) {
+      $('monthSavedPill').textContent = currentLang === 'hi' ? `💰 बचत: ₹${stats.savedValue}` : `💰 Saved: ₹${stats.savedValue}`;
+    }
+    if ($('monthWastedPill')) {
+      $('monthWastedPill').textContent = currentLang === 'hi' ? `📉 नुकसान/एक्सपायर: ₹${stats.wastedValue}` : `📉 Expired/Lost: ₹${stats.wastedValue}`;
+    }
+    if ($('btnClearCalendarFilter')) {
+      $('btnClearCalendarFilter').classList.toggle('hidden', !selectedCalendarDate);
+    }
+
+    const grid = $('weeklyCalendarGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    const base = todayLocal();
+    for (let i = 0; i < 7; i++) {
+      const dt = addDays(base, i);
+      const iso = formatDateInput(dt);
+      const cnt = stats.dateCounts.get(iso)?.count || 0;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `cal-day-pill${cnt > 0 ? ' has-expiring' : ' is-zero'}${selectedCalendarDate === iso ? ' active-day' : ''}`;
+      const dayLabel =
+        i === 0
+          ? (currentLang === 'hi' ? 'आज' : 'Today')
+          : dt.toLocaleDateString(currentLang === 'hi' ? 'hi-IN' : 'en-IN', { weekday: 'short' });
+      btn.innerHTML = `
+        <span class="cal-day-name">${escapeHtml(dayLabel)}</span>
+        <strong class="cal-day-num">${dt.getDate()}</strong>
+        <span class="cal-day-badge">${cnt > 0 ? cnt : '•'}</span>
+      `;
+      btn.addEventListener('click', () => {
+        selectedCalendarDate = selectedCalendarDate === iso ? '' : iso;
+        if (selectedCalendarDate && activeFilter === 'history') activeFilter = 'all';
+        currentPage = 1;
+        render();
+      });
+      grid.appendChild(btn);
+    }
+  }
+
+  function openAnalyticsModal() {
+    const acct = getActiveAccount();
+    if (!acct) return;
+    const stats = computeMonthlyAnalytics(acct);
+    $('analyticsSavedVal').textContent = `₹${stats.savedValue}`;
+    $('analyticsWastedVal').textContent = `₹${stats.wastedValue}`;
+    $('analyticsSaveRate').textContent = `${stats.saveRate}%`;
+
+    const maxBar = Math.max(1, stats.savedValue, stats.wastedValue);
+    const savedPct = Math.round((stats.savedValue / maxBar) * 100);
+    const wastePct = Math.round((stats.wastedValue / maxBar) * 100);
+    $('analyticsBarChart').innerHTML = `
+      <div class="bar-row">
+        <span>💰 ${currentLang === 'hi' ? 'बचाया गया' : 'Saved'}</span>
+        <div class="bar-track"><div class="bar-fill" style="width:${savedPct}%;background:var(--ok);"></div></div>
+        <strong style="text-align:right;">₹${stats.savedValue}</strong>
+      </div>
+      <div class="bar-row" style="margin-bottom:0;">
+        <span>🚨 ${currentLang === 'hi' ? 'एक्सपायर / नुकसान' : 'Lost / Expired'}</span>
+        <div class="bar-track"><div class="bar-fill" style="width:${wastePct}%;background:var(--danger);"></div></div>
+        <strong style="text-align:right;">₹${stats.wastedValue}</strong>
+      </div>
+    `;
+
+    const catEntries = Array.from(stats.catTotals.entries()).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    const catMax = Math.max(1, catEntries[0]?.[1] || 1);
+    $('analyticsCategoryBars').innerHTML =
+      catEntries.length === 0
+        ? '<p class="muted-note" style="margin:0;">Add unit prices to active items to view category stock value breakdown.</p>'
+        : catEntries
+            .map(([cat, val]) => {
+              const pct = Math.max(8, Math.round((val / catMax) * 100));
+              return `
+                <div class="bar-row">
+                  <span>${escapeHtml(cat)}</span>
+                  <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:var(--primary);"></div></div>
+                  <strong style="text-align:right;">₹${Math.round(val)}</strong>
+                </div>`;
+            })
+            .join('');
+
+    const now = todayLocal();
+    const yr = now.getFullYear();
+    const mo = now.getMonth();
+    const daysInMonth = new Date(yr, mo + 1, 0).getDate();
+    $('analyticsCalendarTitle').textContent = now.toLocaleDateString(currentLang === 'hi' ? 'hi-IN' : 'en-IN', {
+      month: 'long',
+      year: 'numeric',
+    });
+    $('btnCalendarClearFilter').classList.toggle('hidden', !selectedCalendarDate);
+
+    const calGrid = $('analyticsCalendarGrid');
+    calGrid.innerHTML = '';
+    for (let day = 1; day <= daysInMonth; day++) {
+      const iso = `${yr}-${String(mo + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const info = stats.dateCounts.get(iso);
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = `month-cal-cell${info ? (info.hasExpired ? ' has-expired' : ' has-items') : ''}${selectedCalendarDate === iso ? ' active-day' : ''}`;
+      cell.innerHTML = `<span>${day}</span>${info ? `<span class="month-cal-dot">${info.count}</span>` : ''}`;
+      cell.addEventListener('click', () => {
+        selectedCalendarDate = selectedCalendarDate === iso ? '' : iso;
+        if (selectedCalendarDate && activeFilter === 'history') activeFilter = 'all';
+        currentPage = 1;
+        closeModal('analyticsModal');
+        render();
+      });
+      calGrid.appendChild(cell);
+    }
+    openModal('analyticsModal');
+  }
+
+  // ---------- Clearance Deal Studio (WhatsApp Status / Customer Offer) ----------
+  function buildClearanceOfferText(acctName, items, discountPct, lang = 'en') {
+    const pct = Math.max(5, Math.min(90, Math.round(Number(discountPct || 20))));
+    if (!items || items.length === 0) return '';
+    const factor = (100 - pct) / 100;
+    const lines = items.map((item) => {
+      const mrp = Number(item.price || 0);
+      const offer = mrp > 0 ? Math.max(1, Math.round(mrp * factor)) : 0;
+      const priceStr =
+        mrp > 0
+          ? (lang === 'hi' ? `MRP ₹${mrp} → ऑफ़र ₹${offer}` : `MRP ₹${mrp} → Offer ₹${offer}`)
+          : `${pct}% OFF`;
+      return `• *${item.name}* (${item.qty || 1} left) — *${priceStr}* | Exp: ${formatReadableDate(item.expiryDate)}`;
+    });
+
+    if (lang === 'hi') {
+      return `🔥 *आज का फ्रेश क्लीयरेंस ऑफ़र (${pct}% छूट) — ${acctName}*\n\n${lines.join('\n')}\n\n⏳ सीमित स्टॉक! ऑर्डर या पिकअप के लिए अभी मैसेज करें।`;
+    }
+    return `🔥 *TODAY'S FRESH CLEARANCE DEAL (${pct}% OFF) — ${acctName}*\n\n${lines.join('\n')}\n\n⏳ Limited stock! Reply now on WhatsApp to reserve.`;
+  }
+
+  function refreshClearancePreview(acct, candidateItems) {
+    const selected = candidateItems.filter((it) => clearanceSelectedIds.has(it.id));
+    $('clearanceMessageInput').value = buildClearanceOfferText(acct.accountName, selected, clearanceDiscountPct, currentLang);
+  }
+
+  function setClearanceDiscount(pct, syncInput = true) {
+    clearanceDiscountPct = Math.max(5, Math.min(90, Number(pct || 20)));
+    if (syncInput && $('clearanceCustomPct')) $('clearanceCustomPct').value = String(clearanceDiscountPct);
+    document.querySelectorAll('#clearanceDiscountPills [data-discount]').forEach((chip) => {
+      chip.classList.toggle('active', Number(chip.dataset.discount) === clearanceDiscountPct);
+    });
+    const acct = getActiveAccount();
+    if (acct) renderClearanceItemsList(acct);
+  }
+
+  let currentClearanceCandidates = [];
+
+  function renderClearanceItemsList(acct) {
+    const list = $('clearanceItemsList');
+    if (!list) return;
+    list.innerHTML = '';
+    if (currentClearanceCandidates.length === 0) {
+      list.innerHTML = '<p class="muted-note" style="margin:6px;">No active items to build a clearance deal yet.</p>';
+      $('clearanceMessageInput').value = '';
+      return;
+    }
+    const factor = (100 - clearanceDiscountPct) / 100;
+    for (const item of currentClearanceCandidates) {
+      const row = document.createElement('label');
+      row.className = 'clearance-row';
+      const checked = clearanceSelectedIds.has(item.id);
+      const mrp = Number(item.price || 0);
+      const offer = mrp > 0 ? Math.max(1, Math.round(mrp * factor)) : 0;
+      row.innerHTML = `
+        <span class="clearance-row-left">
+          <input type="checkbox" ${checked ? 'checked' : ''} />
+          <span><strong>${escapeHtml(item.name)}</strong> (${formatReadableDate(item.expiryDate)})</span>
+        </span>
+        <span class="clearance-row-price">${mrp > 0 ? `₹${mrp} → ₹${offer}` : `${clearanceDiscountPct}% OFF`}</span>
+      `;
+      row.querySelector('input').addEventListener('change', (e) => {
+        if (e.target.checked) clearanceSelectedIds.add(item.id);
+        else clearanceSelectedIds.delete(item.id);
+        refreshClearancePreview(acct, currentClearanceCandidates);
+      });
+      list.appendChild(row);
+    }
+    refreshClearancePreview(acct, currentClearanceCandidates);
+  }
+
+  function openClearanceModal(preselectItemId = null) {
+    const acct = getActiveAccount();
+    if (!acct) return;
+    const soonItems = acct.items
+      .map((item) => ({ item, st: getItemStatus(item) }))
+      .filter(({ st }) => st.key === 'soon')
+      .sort((a, b) => a.st.left - b.st.left)
+      .map(({ item }) => item);
+
+    currentClearanceCandidates =
+      soonItems.length > 0
+        ? soonItems
+        : [...acct.items].sort((a, b) => String(a.expiryDate).localeCompare(String(b.expiryDate))).slice(0, 12);
+
+    clearanceSelectedIds = new Set(
+      preselectItemId
+        ? [preselectItemId]
+        : currentClearanceCandidates.slice(0, 8).map((i) => i.id)
+    );
+    setClearanceDiscount(clearanceDiscountPct);
+    renderClearanceItemsList(acct);
+    openModal('clearanceModal');
   }
 
   // ---------- Init ----------
@@ -4864,6 +5529,8 @@
   });
 
   bindEvents();
+  applyTheme(currentTheme);
+  applyLanguage(currentLang);
   setSignupType('home');
   setLoginType('home');
   render();
