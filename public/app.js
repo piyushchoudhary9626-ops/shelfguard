@@ -1785,7 +1785,7 @@
     }
 
     // Best-effort clean product name line
-    const skipLineRe = /\b(exp|expiry|pkd|pfd|mfd|mfg|dom|packed|bbf|bbe|best\s*before|best\s*if\s*use[dp]?|best\s*used|use\s*by|use\s*before|sell\s*by|consume\s*before|valid|mrp|m\.r\.p|incl\.?\s*of|taxes|batch|lot|fssai|lic|net\s*wt|weight|ingredients|marketed|manufactured|customer|toll\s*free|email|www\.|http|instagram|whatsapp|facebook|youtube|snapchat|screenshot)\b/i;
+    const skipLineRe = /\b(exp|expiry|pkd|pfd|mfd|mfg|dom|packed|bbf|bbe|best\s*before|best\s*if\s*use[dp]?|bestfusedby|best\s*f?used\s*by|best\s*used|use\s*by|use\s*before|sell\s*by|consume\s*before|valid|mrp|m\.r\.p|incl\.?\s*of|taxes|batch|lot|fssai|lic|net\s*wt|weight|ingredients|marketed|manufactured|customer|toll\s*free|email|www\.|http|instagram|whatsapp|facebook|youtube|snapchat|screenshot)\b/i;
     const isOcrDateLine = (lineStr) => {
       const m = lineStr.match(/^([A-Za-z0-9]{3,9})\s+\d{1,2}\s+\d{2,4}\b/i);
       if (!m) return false;
@@ -1813,37 +1813,49 @@
     const { centerCrop = false, angleDeg = 0 } = options;
     try {
       const bitmap = await createImageBitmap(file);
-      const sx = centerCrop ? Math.round(bitmap.width * 0.14) : 0;
-      const sy = centerCrop ? Math.round(bitmap.height * 0.14) : 0;
-      const sw = centerCrop ? Math.max(1, Math.round(bitmap.width * 0.72)) : bitmap.width;
-      const sh = centerCrop ? Math.max(1, Math.round(bitmap.height * 0.68)) : bitmap.height;
+      const isWideStrip = bitmap.width > bitmap.height * 1.8;
+      const doCrop = centerCrop && !isWideStrip;
+      const sx = doCrop ? Math.round(bitmap.width * 0.14) : 0;
+      const sy = doCrop ? Math.round(bitmap.height * 0.14) : 0;
+      const sw = doCrop ? Math.max(1, Math.round(bitmap.width * 0.72)) : bitmap.width;
+      const sh = doCrop ? Math.max(1, Math.round(bitmap.height * 0.68)) : bitmap.height;
 
+      // Avoid blurry bilinear upscaling on crisp 650-1500px labels; upscale only small crops (<650px)
       const maxDim = 1500;
-      const baseMax = Math.max(sw, sh);
-      const targetMin = centerCrop ? 1350 : 1024;
-      const scale = baseMax < targetMin ? Math.min(maxDim / baseMax, targetMin / baseMax) : Math.min(1, maxDim / baseMax);
+      let scale = 1;
+      if (sw > maxDim || sh > maxDim) {
+        scale = Math.min(maxDim / sw, maxDim / sh);
+      } else if (sw < 650 && !doCrop) {
+        scale = Math.min(1200 / sw, maxDim / Math.max(sw, sh));
+      } else if (doCrop) {
+        scale = Math.min(1400 / sw, maxDim / Math.max(sw, sh));
+      }
+
       const w = Math.max(1, Math.round(sw * scale));
       const h = Math.max(1, Math.round(sh * scale));
+      const pad = 28;
+      const cw = w + pad * 2;
+      const ch = h + pad * 2;
 
       const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
+      canvas.width = cw;
+      canvas.height = ch;
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#e5e5e5';
-      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#f2f2f2';
+      ctx.fillRect(0, 0, cw, ch);
 
       if (angleDeg) {
         ctx.save();
-        ctx.translate(w / 2, h / 2);
+        ctx.translate(cw / 2, ch / 2);
         ctx.rotate((angleDeg * Math.PI) / 180);
         ctx.drawImage(bitmap, sx, sy, sw, sh, -w / 2, -h / 2, w, h);
         ctx.restore();
       } else {
-        ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, w, h);
+        ctx.drawImage(bitmap, sx, sy, sw, sh, pad, pad, w, h);
       }
 
       // Pure lossless grayscale preserves faint 1px dot-matrix ink dots without JPEG artifacts or white washout
-      const imgData = ctx.getImageData(0, 0, w, h);
+      const imgData = ctx.getImageData(0, 0, cw, ch);
       const d = imgData.data;
       for (let i = 0; i < d.length; i += 4) {
         const gray = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
@@ -1878,7 +1890,7 @@
     const currentYear = new Date().getFullYear();
     const isCurrentOrFuture = (iso) => Boolean(iso) && Number(iso.slice(0, 4)) >= currentYear;
 
-    // Pass 1: Full-frame lossless grayscale PNG
+    // Pass 1: Full-frame lossless grayscale PNG with quiet margin
     const prep1 = await preprocessImageForOcr(file, { centerCrop: false, angleDeg: 0 });
     const pass1 = await ocrRecognize(prep1, 'Reading printed text');
     if (isCurrentOrFuture(pass1.parsed.expiryDate)) {
@@ -1910,20 +1922,21 @@
       pass3 = await ocrRecognize(prep3, 'Reading opposite angle');
     }
 
-    const bestExpiry =
-      pass1.parsed.expiryDate ||
-      pass2.parsed.expiryDate ||
-      pass3?.parsed?.expiryDate ||
-      '';
+    // Preserve Pass 1 result when Pass 1 already read an upright past expiry date cleanly
+    const winner = pass1.parsed.expiryDate
+      ? pass1
+      : pass2.parsed.expiryDate
+        ? pass2
+        : (pass3 || pass1);
 
     return {
       rawText: [pass1.rawText, pass2.rawText, pass3?.rawText].filter(Boolean).join('\n').trim(),
       parsed: {
-        name: pass1.parsed.name || pass2.parsed.name || pass3?.parsed?.name || '',
-        expiryDate: bestExpiry,
-        mfgDate: pass1.parsed.mfgDate || pass2.parsed.mfgDate || pass3?.parsed?.mfgDate || '',
-        price: pass1.parsed.price !== '' ? pass1.parsed.price : (pass2.parsed.price !== '' ? pass2.parsed.price : (pass3?.parsed?.price ?? '')),
-        batch: pass1.parsed.batch || pass2.parsed.batch || pass3?.parsed?.batch || '',
+        name: winner.parsed.name || '',
+        expiryDate: winner.parsed.expiryDate || '',
+        mfgDate: winner.parsed.mfgDate || pass1.parsed.mfgDate || '',
+        price: pass1.parsed.price !== '' ? pass1.parsed.price : (winner.parsed.price ?? ''),
+        batch: winner.parsed.batch || pass1.parsed.batch || '',
       },
     };
   }
